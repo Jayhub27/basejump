@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Skydive Mail — Local Inbox</title>
+<style>
+  @font-face { font-family: Inter; src: url('/static/fonts/Inter.ttf') format('truetype'); font-weight: 100 900; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font-family: Inter, system-ui, Arial, sans-serif; background: #f6f8fc; color: #1f2937; overflow: hidden; }
+  .app { height: 100%; display: flex; flex-direction: column; }
+  .top { height: 58px; flex: none; background: #fff; border-bottom: 1px solid #e5eaf2; display: flex; align-items: center; gap: 12px; padding: 0 24px; }
+  .mail-logo { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(135deg, #ef4444, #f97316); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 18px; }
+  .title { font-size: 19px; font-weight: 720; letter-spacing: -.02em; }
+  .pill { font-size: 11.5px; color: #64748b; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 999px; padding: 5px 11px; margin-left: 6px; }
+  .top .spacer { flex: 1; }
+  .top a { color: #475569; text-decoration: none; font-size: 12px; font-weight: 600; background: #f1f5f9; border-radius: 8px; padding: 6px 10px; }
+  .body { flex: 1; display: flex; min-height: 0; }
+  .side { width: 226px; flex: none; padding: 20px 14px; border-right: 1px solid #e8edf5; background: #f8fafd; }
+  #compose-btn { width: 100%; height: 48px; border: none; border-radius: 14px; background: #1a73e8; color: #fff; font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 9px; cursor: pointer; box-shadow: 0 6px 18px rgba(26, 115, 232, .28); }
+  #compose-btn:hover { background: #1665d0; }
+  .folder { width: 100%; height: 40px; border: none; border-radius: 999px; background: transparent; display: flex; align-items: center; gap: 10px; padding: 0 14px; margin-top: 8px; font-size: 13.5px; color: #3f4a5c; cursor: pointer; text-align: left; font-weight: 500; }
+  .folder:hover { background: #edf2fa; }
+  .folder.active { background: #dbe8fd; color: #123f8f; font-weight: 700; }
+  .folder .count { margin-left: auto; font-size: 12px; font-weight: 700; color: #1a73e8; }
+  .side-note { margin-top: 26px; padding: 12px; border-radius: 12px; background: #eef4ff; color: #445a7d; font-size: 11px; line-height: 1.5; }
+  .main { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 26px 30px; }
+  .main-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .main-head h1 { margin: 0; font-size: 22px; font-weight: 720; letter-spacing: -.02em; }
+  .main-head span { color: #7b8798; font-size: 12px; }
+  .msg { background: #fff; border: 1px solid #e6ebf3; border-radius: 14px; padding: 16px 18px; margin-bottom: 10px; display: flex; gap: 12px; box-shadow: 0 2px 8px rgba(30, 50, 90, .04); }
+  .avatar { width: 34px; height: 34px; flex: none; border-radius: 50%; background: #5b7de6; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+  .msg-body { flex: 1; min-width: 0; }
+  .msg-top { display: flex; align-items: baseline; gap: 8px; }
+  .msg-from { font-size: 13px; font-weight: 700; }
+  .msg-email { font-size: 11.5px; color: #8b96a8; }
+  .msg-time { margin-left: auto; font-size: 11px; color: #97a2b3; }
+  .msg-subject { font-size: 14px; font-weight: 650; margin: 3px 0 4px; }
+  .msg-text { font-size: 12.5px; line-height: 1.55; color: #4b5565; white-space: pre-wrap; }
+  .empty { color: #8a95a6; font-size: 13px; padding: 26px 4px; }
+  .toast { position: fixed; top: 16px; left: 50%; transform: translateX(-50%) translateY(-10px); opacity: 0; transition: all .25s; background: #0f2f23; color: #d8ffe9; border: 1px solid #2c7a5c; border-radius: 11px; padding: 10px 16px; font-size: 13px; font-weight: 600; box-shadow: 0 12px 26px rgba(0, 0, 0, .25); z-index: 80; pointer-events: none; }
+  .toast.show { opacity: 1; transform: translateX(-50%); }
+  .backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .36); backdrop-filter: blur(2px); z-index: 40; display: flex; align-items: center; justify-content: center; padding: 18px; }
+  .compose { width: min(690px, 94vw); max-height: 94vh; overflow-y: auto; background: #fff; border-radius: 16px; box-shadow: 0 26px 70px rgba(15, 30, 70, .35); border: 1px solid #e2e8f2; }
+  .compose-head { height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 18px; background: #f2f6fc; border-bottom: 1px solid #e3eaf4; border-radius: 16px 16px 0 0; }
+  .compose-head h2 { margin: 0; font-size: 15px; font-weight: 680; color: #1c2a40; }
+  .compose-head button { width: 30px; height: 30px; border: none; border-radius: 8px; background: transparent; color: #64748b; font-size: 20px; cursor: pointer; }
+  .compose-inner { padding: 14px 18px 16px; }
+  label { display: block; font-size: 11px; font-weight: 700; color: #6b7789; text-transform: uppercase; letter-spacing: .06em; margin: 0 0 5px; }
+  input, textarea { width: 100%; border: 1px solid #d8e0ec; border-radius: 10px; background: #fff; color: #172033; font-family: inherit; font-size: 13.5px; padding: 10px 12px; outline: none; }
+  input:focus, textarea:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, .14); }
+  .field { margin-bottom: 11px; }
+  .contacts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .contacts .label { margin: 0 2px 0 0; text-transform: none; letter-spacing: 0; font-weight: 500; color: #8a96a8; font-size: 11.5px; }
+  .contact { border: 1px solid #dbe3ef; background: #f8fafd; border-radius: 999px; padding: 6px 10px; height: 30px; font-size: 11.5px; color: #33415a; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; font-weight: 550; }
+  .contact small { font-size: 10px; color: #8895a8; font-weight: 400; }
+  .contact:hover { background: #eef4ff; border-color: #b9cff5; }
+  .contact.active { background: #dbeafe; border-color: #60a5fa; color: #123f8f; }
+  textarea { resize: vertical; min-height: 128px; line-height: 1.5; }
+  .error { min-height: 16px; margin-top: 4px; font-size: 11.5px; color: #dc2626; font-weight: 550; }
+  .actions { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+  .actions .right { display: flex; gap: 8px; }
+  .btn { height: 42px; border: none; border-radius: 10px; padding: 0 18px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+  .btn.ghost { background: #f1f5f9; color: #475569; }
+  .btn.ghost:hover { background: #e6ecf5; }
+  .btn.primary { background: #1a73e8; color: #fff; box-shadow: 0 4px 12px rgba(26, 115, 232, .25); padding: 0 24px; }
+  .btn.primary:hover { background: #1665d0; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="mail-logo">M</div>
+    <span class="title">Skydive Mail</span>
+    <span class="pill">Local only — nothing leaves this computer</span>
+    <span class="spacer"></span>
+    <a href="/lab/">← Skydive Lab</a>
+  </header>
+  <div class="body">
+    <aside class="side">
+      <button id="compose-btn" type="button">✎ Compose</button>
+      <button class="folder active" id="folder-inbox" type="button" data-folder="inbox">▣ Inbox <span class="count" id="inbox-count">1</span></button>
+      <button class="folder" id="folder-outbox" type="button" data-folder="outbox">➤ Outbox <span class="count" id="outbox-count">0</span></button>
+      <div class="side-note">This is a real local mail playground. Messages you send here are stored in the Outbox on this computer.</div>
+    </aside>
+    <main class="main" id="main"></main>
+  </div>
+</div>
+
+<div class="backdrop hidden" id="compose-backdrop">
+  <section class="compose" role="dialog" aria-label="Compose email">
+    <div class="compose-head"><h2>New Message</h2><button id="close-compose" type="button" aria-label="Close compose">×</button></div>
+    <div class="compose-inner">
+      <div class="field">
+        <label for="to">To</label>
+        <input id="to" type="text" placeholder="Recipients" autocomplete="off" spellcheck="false" />
+        <div class="contacts">
+          <span class="label">Contacts:</span>
+          <button type="button" class="contact" data-name="Andrew Hanly" data-email="andrew.hanly@skydive.local">Andrew Hanly <small>andrew.hanly@skydive.local</small></button>
+          <button type="button" class="contact" data-name="Andrew Kim" data-email="andrew.kim@skydive.local">Andrew Kim <small>andrew.kim@skydive.local</small></button>
+          <button type="button" class="contact" data-name="Andrew Miller" data-email="andrew.miller@skydive.local">Andrew Miller <small>andrew.miller@skydive.local</small></button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="subject">Subject</label>
+        <input id="subject" type="text" placeholder="Subject" autocomplete="off" />
+      </div>
+      <div class="field">
+        <label for="body">Message</label>
+        <textarea id="body" placeholder="Write your message…"></textarea>
+      </div>
+      <div class="error" id="error"></div>
+      <div class="actions">
+        <button class="btn ghost" id="discard-btn" type="button">Discard</button>
+        <div class="right">
+          <button class="btn ghost" id="close-btn" type="button">Close</button>
+          <button class="btn primary" id="send-btn" type="button">Send</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const INBOX = [{
+    from: 'Skydive Lab', email: 'lab@skydive.local', subject: 'Welcome to Skydive Mail',
+    body: 'This inbox is a local playground. Mail you send here stays in the Outbox on this computer — nothing leaves this machine.',
+    time: '9:00 AM'
+  }];
+  const composeBackdrop = document.getElementById('compose-backdrop');
+  const toInput = document.getElementById('to');
+  const subjectInput = document.getElementById('subject');
+  const bodyInput = document.getElementById('body');
+  const errorEl = document.getElementById('error');
+  const toastEl = document.getElementById('toast');
+  const mainEl = document.getElementById('main');
+  let folder = 'inbox';
+  let sent = [];
+  let contacts = [...document.querySelectorAll('.contact')];
+  let toastTimer = null;
+
+  async function loadSent() {
+    try {
+      const r = await fetch('/api/mail/sent');
+      if (r.ok) sent = await r.json();
+    } catch (e) {}
+    updateCounts();
+  }
+  function updateCounts() {
+    document.getElementById('outbox-count').textContent = String(sent.length);
+    document.getElementById('inbox-count').textContent = String(INBOX.length);
+  }
+  function showToast(text) {
+    toastEl.textContent = text; toastEl.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3800);
+  }
+  function setFolder(f) {
+    folder = f;
+    document.getElementById('folder-inbox').classList.toggle('active', f === 'inbox');
+    document.getElementById('folder-outbox').classList.toggle('active', f === 'outbox');
+    render();
+  }
+  function messageHtml(m, i) {
+    const initial = (m.to || m.from || '?').trim().charAt(0).toUpperCase();
+    const fromLine = m.from ? `${escapeHtml(m.from)} <span class="msg-email">&lt;${escapeHtml(m.email || '')}&gt;</span>` : `To: ${escapeHtml(m.to || '')}`;
+    return `<div class="msg"><div class="avatar">${initial}</div><div class="msg-body">
+      <div class="msg-top"><span class="msg-from">${fromLine}</span><span class="msg-time">${escapeHtml(m.time || 'Just now')}</span></div>
+      <div class="msg-subject">${escapeHtml(m.subject || '(no subject)')}</div>
+      <div class="msg-text">${escapeHtml(m.body || '')}</div>
+    </div></div>`;
+  }
+  function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function render() {
+    if (folder === 'inbox') {
+      mainEl.innerHTML = `<div class="main-head"><h1>Inbox</h1><span>${INBOX.length} message${INBOX.length === 1 ? '' : 's'}</span></div>${INBOX.map(messageHtml).join('')}`;
+    } else {
+      const items = [...sent].reverse();
+      mainEl.innerHTML = `<div class="main-head"><h1>Outbox</h1><span>${items.length} sent message${items.length === 1 ? '' : 's'} · stored locally</span></div>${items.length ? items.map(messageHtml).join('') : '<div class="empty">No sent messages yet. Click Compose to write one.</div>'}`;
+    }
+  }
+  function openCompose() {
+    composeBackdrop.classList.remove('hidden');
+    toInput.value = ''; subjectInput.value = ''; bodyInput.value = ''; errorEl.textContent = '';
+    contacts.forEach(c => c.classList.remove('active'));
+    setTimeout(() => toInput.focus(), 50);
+  }
+  function closeCompose() { composeBackdrop.classList.add('hidden'); }
+  function clearContactSelection() { contacts.forEach(c => c.classList.remove('active')); }
+
+  document.getElementById('compose-btn').addEventListener('click', openCompose);
+  document.getElementById('close-compose').addEventListener('click', closeCompose);
+  document.getElementById('close-btn').addEventListener('click', closeCompose);
+  document.getElementById('discard-btn').addEventListener('click', closeCompose);
+  document.getElementById('folder-inbox').addEventListener('click', () => setFolder('inbox'));
+  document.getElementById('folder-outbox').addEventListener('click', () => setFolder('outbox'));
+  contacts.forEach(chip => chip.addEventListener('click', () => {
+    clearContactSelection(); chip.classList.add('active');
+    toInput.value = `${chip.dataset.name} <${chip.dataset.email}>`;
+  }));
+  toInput.addEventListener('input', () => { if (!toInput.value.trim()) clearContactSelection(); });
+  composeBackdrop.addEventListener('click', (e) => { if (e.target === composeBackdrop) closeCompose(); });
+
+  document.getElementById('send-btn').addEventListener('click', async () => {
+    errorEl.textContent = '';
+    const to = toInput.value.trim(), subject = subjectInput.value.trim(), body = bodyInput.value.trim();
+    if (!to) { errorEl.textContent = 'Please add a recipient in the To field.'; toInput.focus(); return; }
+    if (!subject) { errorEl.textContent = 'Please add a subject.'; subjectInput.focus(); return; }
+    if (!body) { errorEl.textContent = 'Please write a message.'; bodyInput.focus(); return; }
+    const btn = document.getElementById('send-btn'); btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const r = await fetch('/api/mail/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to, subject, body }) });
+      if (!r.ok) throw new Error('send failed');
+      const data = await r.json();
+      sent = data.sent || sent;
+      updateCounts(); closeCompose(); setFolder('outbox');
+      showToast(`Message sent to ${to.replace(/\s*<.*$/, '')} — saved in local Outbox`);
+      const toast = document.getElementById('toast');
+      toast.dataset.sentTo = to; toast.dataset.sentSubject = subject;
+      document.body.dataset.sent = 'true';
+    } catch (e) {
+      errorEl.textContent = 'Could not send the message. Please try again.';
+    } finally { btn.disabled = false; btn.textContent = 'Send'; }
+  });
+  loadSent().then(render);
+  render();
+})();
+</script>
+</body>
+</html>

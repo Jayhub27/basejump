@@ -1,0 +1,14 @@
+# Runtime data and logs (recreated automatically by server.py / start.sh)
+data/
+logs/
+*.pid
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local environment
+.env
+.DS_Store

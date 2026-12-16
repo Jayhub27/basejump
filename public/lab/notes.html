@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Skydive Notes — Local Notebook</title>
+<style>
+  @font-face { font-family: Inter; src: url('/static/fonts/Inter.ttf') format('truetype'); font-weight: 100 900; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font-family: Inter, system-ui, Arial, sans-serif; background: #f7f5ef; color: #2f2a22; overflow: hidden; }
+  .app { height: 100%; display: flex; flex-direction: column; }
+  .top { height: 56px; flex: none; background: #fffdf8; border-bottom: 1px solid #ebe4d7; display: flex; align-items: center; gap: 12px; padding: 0 24px; }
+  .logo { width: 32px; height: 32px; border-radius: 9px; background: #1d4ed8; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 17px; }
+  .title { font-weight: 720; font-size: 17px; letter-spacing: -.02em; }
+  .top .spacer { flex: 1; }
+  .top a { color: #6b6255; text-decoration: none; font-size: 12px; font-weight: 600; background: #f1ece2; border-radius: 8px; padding: 6px 10px; }
+  .body { flex: 1; display: flex; min-height: 0; }
+  .side { width: 246px; flex: none; padding: 16px 12px; border-right: 1px solid #ebe4d7; background: #f3efe6; overflow-y: auto; }
+  #new-note { width: 100%; height: 42px; border: none; border-radius: 10px; background: #1d4ed8; color: #fff; font-weight: 700; font-size: 13px; cursor: pointer; }
+  .note-item { width: 100%; text-align: left; border: none; background: transparent; border-radius: 9px; padding: 9px 10px; margin-top: 7px; cursor: pointer; color: #463f34; }
+  .note-item:hover { background: #eae3d5; }
+  .note-item.active { background: #fffdf8; box-shadow: 0 1px 5px rgba(70, 50, 20, .08); }
+  .note-item b { display: block; font-size: 12.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .note-item small { display: block; font-size: 10.5px; color: #938873; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .editor { flex: 1; display: flex; flex-direction: column; padding: 20px 26px 20px; min-width: 0; background: #fffdf8; }
+  .editor input#note-title { border: none; outline: none; background: transparent; font-size: 25px; font-weight: 720; letter-spacing: -.02em; color: #2a251e; padding: 2px 2px 10px; font-family: inherit; }
+  textarea#note-body { flex: 1; width: 100%; resize: none; border: none; outline: none; background: transparent; font-family: inherit; font-size: 14.5px; line-height: 1.65; color: #3c352b; padding: 8px 2px; }
+  .bar { flex: none; display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid #efe8dc; }
+  .bar span { font-size: 12px; color: #887d6a; margin-right: auto; }
+  .btn { height: 40px; border: none; border-radius: 9px; padding: 0 18px; font-weight: 700; font-size: 13px; cursor: pointer; }
+  .btn.primary { background: #1d4ed8; color: #fff; }
+  .btn.ghost { background: #f0ebe1; color: #5c5243; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="logo">N</div><span class="title">Skydive Notes</span>
+    <span class="spacer"></span><a href="/lab/">← Skydive Lab</a>
+  </header>
+  <div class="body">
+    <aside class="side">
+      <button id="new-note" type="button">＋ New note</button>
+      <div id="note-list"></div>
+    </aside>
+    <section class="editor">
+      <input id="note-title" type="text" placeholder="Note title" autocomplete="off" />
+      <textarea id="note-body" placeholder="Start writing…"></textarea>
+      <div class="bar"><span id="save-status">All changes saved locally</span><button class="btn ghost" id="new-note-2" type="button">New Note</button><button class="btn primary" id="save-note" type="button">Save Note</button></div>
+    </section>
+  </div>
+</div>
+<script>
+(() => {
+  const KEY = 'skydive-notes-v1';
+  const titleEl = document.getElementById('note-title');
+  const bodyEl = document.getElementById('note-body');
+  const listEl = document.getElementById('note-list');
+  const statusEl = document.getElementById('save-status');
+  const seed = [{ id: 'welcome', title: 'Welcome to Skydive Notes', body: 'This is a simple local notebook. Write a title and some text, then click Save Note to keep it in this browser.', updated: Date.now() - 60000 }];
+  let notes = load(), currentId = notes[0].id;
+
+  function load() { try { const n = JSON.parse(localStorage.getItem(KEY) || 'null'); return Array.isArray(n) && n.length ? n : seed.map(x => ({ ...x })); } catch { return seed.map(x => ({ ...x })); } }
+  function persist() { localStorage.setItem(KEY, JSON.stringify(notes)); }
+  function current() { return notes.find(n => n.id === currentId) || notes[0]; }
+  function renderList() {
+    listEl.innerHTML = [...notes].sort((a, b) => b.updated - a.updated).map(n => `<button class="note-item ${n.id === currentId ? 'active' : ''}" data-id="${n.id}"><b>${esc(n.title || 'Untitled note')}</b><small>${esc((n.body || '').replace(/\s+/g, ' ').slice(0, 46) || 'No text yet')}</small></button>`).join('');
+    listEl.querySelectorAll('.note-item').forEach(b => b.addEventListener('click', () => select(b.dataset.id)));
+  }
+  function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function select(id) {
+    currentId = id; const n = current();
+    titleEl.value = n.title; bodyEl.value = n.body;
+    statusEl.textContent = 'All changes saved locally'; renderList();
+  }
+  function save() {
+    const n = current(); if (!n) return;
+    n.title = titleEl.value.trim() || 'Untitled note'; n.body = bodyEl.value; n.updated = Date.now();
+    persist(); renderList();
+    statusEl.textContent = 'Saved locally ✓';
+    document.body.dataset.saved = 'true';
+    document.body.dataset.savedTitle = n.title;
+    setTimeout(() => { statusEl.textContent = 'All changes saved locally'; }, 2600);
+  }
+  function newNote() {
+    const n = { id: 'n' + Date.now(), title: '', body: '', updated: Date.now() };
+    notes.unshift(n); currentId = n.id; persist(); select(n.id); titleEl.focus();
+  }
+  document.getElementById('new-note').addEventListener('click', newNote);
+  document.getElementById('new-note-2').addEventListener('click', newNote);
+  document.getElementById('save-note').addEventListener('click', save);
+  [titleEl, bodyEl].forEach(el => el.addEventListener('input', () => { statusEl.textContent = 'Unsaved changes'; document.body.dataset.saved = 'false'; }));
+  titleEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); bodyEl.focus(); } });
+  renderList(); select(currentId);
+})();
+</script>
+</body>
+</html>
