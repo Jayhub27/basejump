@@ -18,7 +18,7 @@
       </div>
     </div>
     <div class="top-right">
-      <span class="model-chip" title="Vision + reasoning via OpenCode Go"><span class="dot"></span>DeepSeek V4.1 Flash <small>OpenCode Go</small></span>
+      <span class="model-chip" title="Vision + reasoning via OpenCode Go"><span class="dot"></span><span id="model-name">GPT-6 Luna</span> <small id="model-vendor">OpenCode Go</small></span>
       <label class="toggle" title="Pause before clicks that look like Send / Pay / Delete / Submit">
         <input type="checkbox" id="approval-toggle" checked />
         <span>Ask before risky actions</span>
@@ -65,6 +65,7 @@
             <p>Connecting to the Skydive Computer window…</p>
             <small>CDP 127.0.0.1:9223</small>
           </div>
+          <div id="action-layer" class="action-layer" aria-hidden="true"></div>
           <div class="mirror-hint"><span>Real pixels · real clicks · controlled over CDP</span></div>
         </div>
         <div class="card-foot">
@@ -96,7 +97,7 @@
         </div>
         <div id="activity" class="activity" aria-live="polite"></div>
         <div class="side-foot">
-          <span class="privacy-note">Voice input &amp; speech stay local. Screen vision is sent to DeepSeek via OpenCode Go.</span>
+          <span class="privacy-note">Voice input &amp; speech stay local. Screen vision is sent to the cloud planner via OpenCode Go.</span>
         </div>
       </aside>
     </div>

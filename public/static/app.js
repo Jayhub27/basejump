@@ -58,7 +58,7 @@
       orb.className = 'orb listening';
       pill.classList.remove('hidden', 'working');
       pill.classList.add('listening');
-      label.textContent = mic.busy ? 'Transcribing…' : 'Listening';
+      label.textContent = mic.transcribing > 0 ? 'Transcribing…' : 'Listening';
       return;
     }
     if (isBusy(st)) {
@@ -96,8 +96,18 @@
     }
     const step = $('step-chip');
     if (step) {
-      if (busy && appState.step > 0) { step.textContent = `Step ${appState.step}`; step.classList.remove('hidden'); }
-      else step.classList.add('hidden');
+      if (busy && appState.step > 0) {
+        let txt = `Step ${appState.step}`;
+        if (appState.latency_ms > 0) txt += ` · ${(appState.latency_ms / 1000).toFixed(2)}s`;
+        step.textContent = txt;
+        step.classList.remove('hidden');
+      } else step.classList.add('hidden');
+    }
+    const modelName = $('model-name');
+    if (modelName && appState.model) {
+      const raw = String(appState.model).replace(/^opencode-go\//, '');
+      const pretty = ({ 'gpt-6-luna': 'GPT-6 Luna', 'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash' })[raw] || raw;
+      modelName.textContent = pretty;
     }
     const page = appState.page || {};
     if ($('mirror-url')) $('mirror-url').textContent = page.url || 'connecting…';
@@ -105,7 +115,14 @@
     if ($('page-url')) $('page-url').textContent = page.url || 'http://127.0.0.1:4180/lab/';
     document.title = page.title ? `Skydive — ${page.title}` : 'Skydive — Computer Use for Linux';
 
+    if (st === 'acting' && appState.action) showActionMarker(appState.action);
     renderApproval();
+    // Hands-free approvals: if the user has already used voice this session, re-arm listening
+    // while an approval bar is visible so they can simply say "approve" or "cancel".
+    if (st === 'waiting_approval' && prevStatus !== 'waiting_approval' && !listening && mic.ctx && mic.hadUserVoice) {
+      startListening({ auto: true });
+      showSubtitle('Say “approve” or “cancel” — or use the buttons.', 6000);
+    }
     updateOrb();
 
     // Announce meaningful transitions as compact orb text.
@@ -160,7 +177,12 @@
     const body = document.createElement('div'); body.className = 'log-body';
     const txt = document.createElement('span'); txt.className = 'log-text'; txt.textContent = item.text || '';
     const meta = document.createElement('span'); meta.className = 'log-meta'; meta.textContent = item.time || '';
-    body.append(txt, meta);
+    if (item.detail) {
+      const det = document.createElement('span'); det.className = 'log-detail'; det.textContent = item.detail;
+      body.append(txt, det, meta);
+    } else {
+      body.append(txt, meta);
+    }
     el.append(ico, body);
     act.appendChild(el);
     while (act.children.length > 150) act.firstElementChild.remove();
@@ -173,19 +195,73 @@
     if (act) act.scrollTop = act.scrollHeight;
   }
 
-  // ---------- mirror ----------
+  // ---------- mirror (single-flight, latest-frame-wins) ----------
+  let mirrorBusy = false;
+  let mirrorPendingTs = null;
+  let displaySeq = 0;
   function setMirrorFrame(ts) {
+    mirrorPendingTs = ts || Date.now();
+    if (!mirrorBusy) pumpMirror();
+  }
+  function pumpMirror() {
+    if (mirrorBusy || mirrorPendingTs == null) return;
+    const ts = mirrorPendingTs;
+    mirrorPendingTs = null;
     const img = $('mirror');
     const view = $('mirror-view');
-    const url = `/api/screen.jpg?ts=${encodeURIComponent(ts || Date.now())}`;
+    const url = `/api/screen.jpg?ts=${encodeURIComponent(ts)}`;
+    mirrorBusy = true;
     const loader = new Image();
     loader.onload = () => {
-      img.src = url;
+      if (img.dataset.src !== url) {
+        img.dataset.src = url;
+        img.src = url;
+        displaySeq++;
+        // brief interpolation so 10-20 fps frames blend instead of feeling stepped
+        img.classList.remove('fresh');
+        void img.offsetWidth;
+        img.classList.add('fresh');
+      }
       view.classList.add('ready');
       $('live-dot')?.classList.remove('off');
+      mirrorBusy = false;
+      if (mirrorPendingTs != null) pumpMirror();
     };
-    loader.onerror = () => { $('live-dot')?.classList.add('off'); };
+    loader.onerror = () => {
+      $('live-dot')?.classList.add('off');
+      mirrorBusy = false;
+      if (mirrorPendingTs != null) pumpMirror();
+    };
     loader.src = url;
+  }
+
+  // ---------- optimistic action marker over the mirror ----------
+  let lastMarkerKey = '';
+  function showActionMarker(actionText) {
+    const layer = $('action-layer');
+    const img = $('mirror');
+    const view = $('mirror-view');
+    if (!layer || !img || !view || !actionText) return;
+    const action = String(actionText);
+    const key = `${appState.step || 0}|${action}|${appState.updated_at || ''}`;
+    if (key === lastMarkerKey) return;
+    lastMarkerKey = key;
+    const m = action.match(/\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/);
+    if (!m) return;
+    const x = Number(m[1]), y = Number(m[2]);
+    const nw = img.naturalWidth || 1408, nh = img.naturalHeight || 777;
+    const vw = view.clientWidth || nw, vh = view.clientHeight || nh;
+    if (!nw || !nh || !vw || !vh) return;
+    const scale = Math.min(vw / nw, vh / nh);
+    const ox = (vw - nw * scale) / 2, oy = (vh - nh * scale) / 2;
+    const px = ox + x * scale, py = oy + y * scale;
+    const el = document.createElement('span');
+    el.className = 'action-ripple';
+    el.style.left = `${px}px`;
+    el.style.top = `${py}px`;
+    layer.appendChild(el);
+    setTimeout(() => el.remove(), 620);
+    while (layer.children.length > 8) layer.firstElementChild.remove();
   }
 
   // ---------- event stream ----------
@@ -231,25 +307,47 @@
     }
   }
 
-  // ---------- local TTS playback ----------
-  let ttsUrl = null;
-  let ttsPlaying = false;
+  // ---------- local TTS playback (with barge-in) ----------
+  let tts = { active: false, playing: false, abort: null, url: null, startedAt: 0 };
+  function stopTts() {
+    if (tts.abort) { try { tts.abort.abort(); } catch {} }
+    const audio = $('tts-audio');
+    if (audio) {
+      audio.onended = null; audio.onerror = null; audio.onplaying = null;
+      try { audio.pause(); } catch {}
+      audio.removeAttribute('src');
+      try { audio.load(); } catch {}
+    }
+    if (tts.url) { try { URL.revokeObjectURL(tts.url); } catch {} }
+    tts = { active: false, playing: false, abort: null, url: null, startedAt: 0 };
+  }
   async function speakText(text) {
-    if (!text || listening) return;
-    if (ttsPlaying) return;
-    ttsPlaying = true;
+    if (!text || tts.active) return;
+    const ac = new AbortController();
+    tts = { active: true, playing: false, abort: ac, url: null, startedAt: 0 };
     try {
-      const r = await fetch('/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
-      if (!r.ok) return;
+      const r = await fetch('/api/tts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: ac.signal });
+      if (!r.ok) { if (tts.abort === ac) stopTts(); return; }
       const blob = await r.blob();
-      if (!blob.size) return;
-      if (ttsUrl) URL.revokeObjectURL(ttsUrl);
-      ttsUrl = URL.createObjectURL(blob);
+      if (!blob.size || ac.signal.aborted) { if (tts.abort === ac) stopTts(); return; }
+      const url = URL.createObjectURL(blob);
+      if (tts.abort !== ac) { URL.revokeObjectURL(url); return; }
+      tts.url = url;
       const audio = $('tts-audio');
-      audio.src = ttsUrl;
-      await audio.play().catch(() => {});
-    } catch { /* speech is optional */ }
-    finally { ttsPlaying = false; }
+      tts.startedAt = performance.now();
+      audio.onplaying = () => { if (tts.abort === ac) tts.playing = true; };
+      audio.onended = () => { if (tts.abort === ac) stopTts(); };
+      audio.onerror = () => { if (tts.abort === ac) stopTts(); };
+      audio.src = url;
+      await audio.play().catch(() => { if (tts.abort === ac) stopTts(); });
+    } catch (err) {
+      if (!ac.signal.aborted && tts.abort === ac) stopTts();
+    }
+  }
+  function bargeIn() {
+    if (!tts.active) return;
+    stopTts();
+    showSubtitle('Listening…', 1400);
   }
 
   // ---------- commands ----------
@@ -320,14 +418,36 @@
       if (cmd) await submitCommand(cmd, 'suggestion');
     }));
 
-    // Keyboard: Space toggles listening when not typing.
-    window.addEventListener('keydown', (e) => {
+    // Keyboard: tap Space toggles hands-free listening; hold Space = push-to-talk (finalize on release).
+    let spaceKey = null;
+    const typingTarget = (e) => {
       const tgt = e.target;
-      if (tgt && tgt.closest && tgt.closest('input, textarea, [contenteditable="true"]')) return;
-      if (e.code === 'Space' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        toggleListening();
+      return !!(tgt && tgt.closest && tgt.closest('input, textarea, [contenteditable="true"]'));
+    };
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'Space' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || typingTarget(e)) return;
+      e.preventDefault();
+      if (spaceKey) return;
+      if (listening) { spaceKey = { wasListening: true, t: performance.now() }; return; }
+      spaceKey = { wasListening: false, t: performance.now() };
+      startListening({ ptt: true });
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code !== 'Space' || !spaceKey) return;
+      const held = performance.now() - spaceKey.t;
+      const info = spaceKey; spaceKey = null;
+      if (info.wasListening) return;
+      if (held < 220) {
+        // quick tap = stay listening hands-free
+        if (mic.session) mic.session.ptt = false;
+      } else {
+        releasePtt();
       }
+    });
+    window.addEventListener('blur', () => {
+      if (!spaceKey) return;
+      const info = spaceKey; spaceKey = null;
+      if (!info.wasListening && performance.now() - info.t >= 220) releasePtt();
     });
 
     // Orb + mic buttons.
@@ -336,144 +456,231 @@
     $('orb-stop').addEventListener('click', (e) => { e.stopPropagation(); stopListening(); });
   }
 
-  // ---------- voice capture (local WebM -> local Cohere transcription) ----------
+  // ---------- low-latency voice capture: 16 kHz AudioWorklet PCM -> WAV -> local Cohere ----------
+  const VAD = {
+    threshold: 0.014, noiseFactor: 2.6, onsetFrames: 3,
+    silenceMs: 320, pttSilenceMs: 320, preRollChunks: 10, tailChunks: 6,
+    maxUtteranceMs: 15000,
+  };
   let listening = false;
   const mic = {
-    stream: null, ctx: null, analyser: null, data: null, recorder: null, chunks: [],
-    timer: null, speechStarted: false, lastSpeechAt: 0, startedAt: 0, busy: false,
+    stream: null, ctx: null, node: null, source: null, ready: false,
+    ring: [], noiseFloor: 0.008, session: null, nextId: 0,
+    transcribing: 0, hadUserVoice: false, lastText: '', lastTextAt: 0,
   };
+
+  function freshSession(ptt = false) {
+    return { id: ++mic.nextId, chunks: [], speaking: false, aboveCount: 0, lastVoiceAt: 0, lastVoiceIdx: 0, startedAt: 0, ptt: !!ptt, finalized: false };
+  }
 
   function toggleListening() { if (listening) stopListening(); else startListening(); }
 
-  async function startListening() {
+  async function startListening(opts = {}) {
+    if (opts.ptt && tts.active) stopTts();
     if (listening) return;
     listening = true;
+    mic.hadUserVoice = true;
+    mic.session = freshSession(!!opts.ptt);
+    mic.ring = [];
     $('command-dock')?.classList.add('listening');
     updateOrb();
     hideSubtitle();
     const ok = await ensureMic();
-    if (!ok) { stopListening(); return; }
-    if (listening) beginRecLoop();
+    if (!ok && listening) stopListening();
   }
 
   function stopListening() {
     if (!listening) { updateOrb(); return; }
     listening = false;
-    clearTimeout(mic.timer); mic.timer = null;
-    try { if (mic.recorder && mic.recorder.state !== 'inactive') { mic.recorder.onstop = null; mic.recorder.stop(); } } catch {}
-    mic.recorder = null; mic.chunks = []; mic.speechStarted = false;
-    if (mic.stream) { try { mic.stream.getTracks().forEach(t => t.stop()); } catch {} mic.stream = null; }
-    if (mic.ctx) { try { mic.ctx.close(); } catch {} mic.ctx = null; }
-    mic.analyser = null;
+    mic.session = null;
+    mic.ring = [];
     $('command-dock')?.classList.remove('listening');
     updateOrb();
   }
 
   async function ensureMic() {
-    if (mic.stream) return true;
+    if (mic.ready) {
+      if (mic.ctx?.state === 'suspended') await mic.ctx.resume().catch(() => {});
+      return true;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       toast('Microphone API is not available in this browser. You can type commands below.', 'warn', 4200);
       return false;
     }
     try {
-      mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      mic.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      mic.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      const AC = window.AudioContext || window.webkitAudioContext;
+      mic.ctx = new AC({ sampleRate: 16000, latencyHint: 'interactive' });
       if (mic.ctx.state === 'suspended') await mic.ctx.resume().catch(() => {});
-      const src = mic.ctx.createMediaStreamSource(mic.stream);
-      mic.analyser = mic.ctx.createAnalyser();
-      mic.analyser.fftSize = 1024;
-      mic.analyser.smoothingTimeConstant = 0.25;
-      mic.data = new Uint8Array(mic.analyser.fftSize);
-      src.connect(mic.analyser);
+      if (Math.round(mic.ctx.sampleRate) !== 16000) throw new Error(`AudioContext sampleRate is ${mic.ctx.sampleRate}, need 16000`);
+      await mic.ctx.audioWorklet.addModule('/static/pcm-worklet.js');
+      mic.source = mic.ctx.createMediaStreamSource(mic.stream);
+      mic.node = new AudioWorkletNode(mic.ctx, 'pcm-capture');
+      mic.node.port.onmessage = (ev) => onPcmChunk(ev.data);
+      const mute = mic.ctx.createGain();
+      mute.gain.value = 0;
+      mic.source.connect(mic.node);
+      mic.node.connect(mute);
+      mute.connect(mic.ctx.destination);
+      mic.ready = true;
       return true;
     } catch (err) {
-      toast('Microphone permission was not granted. You can still type a command below.', 'warn', 4200);
+      console.warn('mic init failed', err);
+      try { mic.stream?.getTracks().forEach(t => t.stop()); } catch {}
+      try { mic.ctx?.close(); } catch {}
+      mic.stream = mic.ctx = mic.node = mic.source = null; mic.ready = false;
+      toast('Microphone could not start here. You can still type a command below.', 'warn', 4200);
       return false;
     }
   }
 
-  function rms() {
-    if (!mic.analyser) return 0;
-    mic.analyser.getByteTimeDomainData(mic.data);
-    let sum = 0;
-    for (let i = 0; i < mic.data.length; i++) { const v = (mic.data[i] - 128) / 128; sum += v * v; }
-    return Math.sqrt(sum / mic.data.length);
-  }
-  function pickMime() {
-    for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']) {
-      if (window.MediaRecorder?.isTypeSupported?.(t)) return t;
-    }
-    return '';
+  function wav16kBlob(chunks) {
+    let samples = 0;
+    for (const c of chunks) samples += c.length;
+    const total = samples * 2;
+    const header = new ArrayBuffer(44);
+    const v = new DataView(header);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + total, true); w(8, 'WAVE'); w(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, total, true);
+    return new Blob([header, ...chunks.map(c => c.buffer)], { type: 'audio/wav' });
   }
 
-  function beginRecLoop() {
-    clearInterval(mic.timer); mic.timer = null;
-    if (!listening || mic.busy || !mic.stream) return;
-    let recorder;
-    try {
-      const mime = pickMime();
-      recorder = mime ? new MediaRecorder(mic.stream, { mimeType: mime }) : new MediaRecorder(mic.stream);
-    } catch (err) {
-      console.warn('MediaRecorder unavailable', err);
-      return;
-    }
-    mic.recorder = recorder; mic.chunks = []; mic.speechStarted = false; mic.lastSpeechAt = 0; mic.startedAt = performance.now();
-    recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) mic.chunks.push(e.data); };
-    recorder.onstop = () => {
-      clearInterval(mic.timer); mic.timer = null;
-      const hadSpeech = mic.speechStarted;
-      const chunks = mic.chunks.slice(); mic.chunks = []; mic.recorder = null;
-      if (!hadSpeech || !chunks.length) {
-        if (listening && !mic.busy) setTimeout(beginRecLoop, 80);
+  let bargeFrames = 0;
+  function onPcmChunk(msg) {
+    let pcm;
+    try { pcm = new Int16Array(msg.pcm); } catch { return; }
+    if (!pcm.length) return;
+    const rms = Number(msg.rms) || 0;
+    const now = performance.now();
+    const chunk = { pcm, rms };
+
+    // Barge-in: sustained loud speech while TTS is audibly playing cancels playback.
+    // Ignore the first ~180 ms after play starts so startup click/AEC transients don't self-trigger.
+    const audioEl = $('tts-audio');
+    const audible = !!(audioEl && tts.playing && (audioEl.currentTime || 0) > 0.06);
+    if (tts.active && listening && audible && now - tts.startedAt > 180) {
+      const strongGate = Math.max(0.055, mic.noiseFloor * 6.0);
+      if (rms > strongGate) bargeFrames++; else bargeFrames = 0;
+      if (bargeFrames >= 6) {
+        bargeFrames = 0;
+        const pre = (mic.ring || []).slice(-VAD.preRollChunks);
+        const prior = mic.session && mic.session.chunks ? mic.session.chunks.slice(-2) : [];
+        bargeIn();
+        mic.session = freshSession(false);
+        mic.ring = [];
+        if (mic.session) {
+          mic.session.speaking = true;
+          mic.session.chunks = [...pre, ...prior, chunk];
+          mic.session.startedAt = now;
+          mic.session.lastVoiceAt = now;
+          mic.session.lastVoiceIdx = mic.session.chunks.length - 1;
+        }
         return;
       }
-      const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-      transcribeAndHandle(blob);
-    };
-    recorder.start();
-    let noiseFloor = 0.006;
-    mic.timer = setInterval(() => {
-      if (!listening || !mic.analyser) return;
-      const level = rms();
-      const now = performance.now();
-      const threshold = Math.max(0.014, noiseFloor * 2.6);
-      if (level > threshold) {
-        mic.speechStarted = true; mic.lastSpeechAt = now;
+    } else {
+      bargeFrames = 0;
+    }
+
+    if (!listening || !mic.session) {
+      mic.ring.push(chunk);
+      while (mic.ring.length > VAD.preRollChunks) mic.ring.shift();
+      return;
+    }
+    const s = mic.session;
+    if (!s.speaking) {
+      mic.ring.push(chunk);
+      while (mic.ring.length > VAD.preRollChunks) mic.ring.shift();
+      const threshold = Math.max(VAD.threshold, mic.noiseFloor * VAD.noiseFactor);
+      if (rms > threshold) {
+        s.aboveCount++;
+        if (s.aboveCount >= VAD.onsetFrames) {
+          s.speaking = true;
+          s.chunks = mic.ring.slice();
+          s.startedAt = now;
+          s.lastVoiceAt = now;
+          s.lastVoiceIdx = s.chunks.length - 1;
+          mic.ring = [];
+        }
       } else {
-        noiseFloor = noiseFloor * 0.965 + level * 0.035;
-        if (mic.speechStarted && now - mic.lastSpeechAt > 950) { try { recorder.stop(); } catch {} return; }
+        s.aboveCount = 0;
+        mic.noiseFloor = mic.noiseFloor * 0.965 + rms * 0.035;
       }
-      if (mic.speechStarted && now - mic.startedAt > 16000) { try { recorder.stop(); } catch {} }
-      else if (!mic.speechStarted && now - mic.startedAt > 24000) { mic.startedAt = now; try { recorder.stop(); } catch {} }
-    }, 70);
+      return;
+    }
+    s.chunks.push(chunk);
+    const threshold = Math.max(VAD.threshold, mic.noiseFloor * VAD.noiseFactor);
+    if (rms > threshold) { s.lastVoiceAt = now; s.lastVoiceIdx = s.chunks.length - 1; }
+    const silenceLimit = appState.status === 'waiting_approval' ? 250 : VAD.silenceMs;
+    if ((now - s.lastVoiceAt >= silenceLimit) || (now - s.startedAt >= VAD.maxUtteranceMs)) {
+      finalizeSession(s);
+    }
   }
 
-  async function transcribeAndHandle(blob) {
-    if (mic.busy) return;
-    mic.busy = true;
+  function finalizeSession(s, { stopAfter = false } = {}) {
+    if (!s || s.finalized) return;
+    s.finalized = true;
+    const stop = stopAfter || s.ptt;
+    const end = Math.min(s.chunks.length, s.lastVoiceIdx + 1 + VAD.tailChunks);
+    const chunks = s.chunks.slice(0, end);
+    if (listening) {
+      if (stop) stopListening();
+      else { mic.session = freshSession(false); mic.ring = []; }
+    }
+    if (!chunks.length) return;
+    let samples = 0; for (const c of chunks) samples += c.pcm.length;
+    if (samples < 3200) return; // < 200 ms, not a real utterance
+    const blob = wav16kBlob(chunks.map(c => c.pcm));
+    transcribeAndHandle(blob, s.id);
+  }
+
+  function releasePtt() {
+    if (!listening) return;
+    const s = mic.session;
+    if (s && s.speaking && s.chunks.length) finalizeSession(s, { stopAfter: true });
+    else stopListening();
+  }
+
+  async function transcribeAndHandle(blob, uttId) {
+    mic.transcribing++;
     updateOrb();
     showTranscript('Transcribing on this machine…', true);
+    const t0 = performance.now();
     try {
       const fd = new FormData();
-      fd.append('audio', blob, 'utterance.webm');
+      fd.append('audio', blob, 'utterance.wav');
       const r = await fetch('/api/transcribe', { method: 'POST', body: fd });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || data.ok === false) throw new Error(data.error || `HTTP ${r.status}`);
       const text = String(data.text || '').trim();
-      if (!text) { showTranscript('I heard only silence — try again.', true); }
-      else {
+      if (!text) { showTranscript('I heard only silence — try again.', true); return; }
+      const now = performance.now();
+      if (text === mic.lastText && now - mic.lastTextAt < 1600) {
         showTranscript(text, false);
-        const res = await submitCommand(text, 'voice');
-        if (res && res.ok && res.result === 'approved') hideSubtitle();
+        return;
       }
+      mic.lastText = text; mic.lastTextAt = now;
+      showTranscript(text, false);
+      const res = await submitCommand(text, 'voice');
+      if (res && res.ok && res.result === 'approved') hideSubtitle();
     } catch (err) {
       showTranscript('Voice failed', true);
       toast(`Local transcription failed: ${err.message || err}`, 'error', 4800);
     } finally {
-      mic.busy = false;
-      if (listening) { updateOrb(); setTimeout(beginRecLoop, 180); }
+      mic.transcribing = Math.max(0, mic.transcribing - 1);
+      updateOrb();
     }
   }
+
+  window.addEventListener('pagehide', () => {
+    try { mic.stream?.getTracks().forEach(t => t.stop()); } catch {}
+    try { mic.ctx?.close(); } catch {}
+    mic.ready = false; mic.stream = mic.ctx = mic.node = mic.source = null;
+  });
 
   // ---------- init ----------
   function init() {

@@ -1,21 +1,22 @@
 # Skydive Linux
 
-A **working computer-use agent for Linux**, built in the spirit of OpenAI's Skydive demo: a blue orb listens to you, a vision model sees a real browser window, and it actually moves the mouse, presses keys and types to get the task done.
+A **working, realtime-feeling computer-use agent for Linux**, built in the spirit of OpenAI's Skydive demo: a blue orb listens to you, a vision model sees a real browser window, and it actually moves the mouse, presses keys and types to get the task done.
 
-This is not the scripted desktop simulation from `~/Documents/skydive`. It is a real agent loop on a **real Brave browser window**:
+This is not the scripted desktop simulation from `~/Documents/skydive`. It is a real agent loop on a **real Brave browser window**, now built around a damage-driven live mirror, a streaming cloud planner, local reflex paths, low-latency local voice, and an instant Stop.
 
 | Piece | What it really does |
 | --- | --- |
-| Eyes | Playwright connects over the Chrome DevTools Protocol to a dedicated Brave instance (`127.0.0.1:9223`) and takes real page screenshots on every step. The UI shows the same live feed. |
-| Brain | **DeepSeek V4.1 Flash (fast)** through **OpenCode Go**, invoked with the local `opencode run` CLI using your existing OpenCode login. Each step sends the current screenshot + goal + short action history and gets back strict JSON: a thought plus up to 6 real actions, or `done` with a summary. |
-| Hands | Real Playwright mouse/keyboard input over CDP: click, double-click, right-click, hover, drag, scroll, type, key presses (arrows, Enter, Tab, Ctrl+A, …), navigate, back, reload. |
-| Ears | Microphone utterance → local Cohere Transcribe 2 Nano GGUF via CrispASR (reusing the Kimaki local voice stack). Voice-activity detection auto-sends each spoken sentence. Typing works too. |
-| Mouth | Optional spoken final summaries via local Piper `en_US-lessac-medium` (same local voice files as the Kimaki voice agent). Toggle **Speak replies** in the UI. |
-| Memory / guardrails | Short action history per task, 20-step default limit, live mirror + activity feed over SSE, **approval gate before high-impact clicks** (Send / Pay / Buy / Delete / Confirm / Submit / Post / …), and a Stop button that kills the in-flight model call and action loop. |
+| Eyes | Playwright connects over the Chrome DevTools Protocol to a dedicated Brave instance (`127.0.0.1:9223`). A `Page.startScreencast` stream feeds both a latest-frame buffer for the planner and the live UI mirror (native 1408×777 JPEG); the fallback poller only runs if the screencast is unhealthy. A 5–10 ms DOM extractor adds a compact interactive-element map to the prompt. |
+| Brain | **GPT-6 Luna** through **OpenCode Go**'s OpenAI-compatible chat endpoint with SSE streaming, using the existing OpenCode login from `~/.local/share/opencode/auth.json` and a per-task `x-opencode-session` header. The direct client parses the first complete JSON decision as it streams and cancels the rest; a compact multimodal prompt keeps context ~1.5–1.8k tokens. If direct auth/network/parsing fails it transparently falls back to the local `opencode run` CLI (now with persistent per-task sessions). Model/config are env-overridable. |
+| Reflex layer | `fastpath.py` routes simple commands locally (open/reload/back/scroll, known Lab apps, URLs) and runs curated **2048** and **Mail** Lab macros through the same real-input `Computer.execute` and approval gate — zero model calls, with automatic handoff to the vision planner if a selector, verification or page-state check fails. |
+| Hands | Real Playwright mouse/keyboard input over CDP: click, double-click, right-click, hover, drag, scroll, type (`insert_text` for long text), key presses (arrows, Enter, Tab, Ctrl+A, …), navigate, back, reload. Actions settle on DOM quiescence (`MutationObserver` quiet windows) instead of fixed sleeps, and mid-batch navigation aborts stale remaining actions. |
+| Ears | Continuous 16 kHz mono PCM from an `AudioWorklet` → adaptive energy VAD (320 ms silence, 250 ms while approving, 200 ms pre-roll, tail trim) → in-browser 16-bit WAV uploaded directly to `/api/transcribe` (no browser recorder, no ffmpeg on the happy path) → local Cohere Transcribe 2 Nano GGUF via CrispASR, with a confidence gate against silence hallucinations. Hold **Space** for push-to-talk, tap **Space** or click the orb/mic for hands-free. |
+| Mouth | Optional spoken final summaries via a **resident Piper worker** (`scripts/tts_worker.py`, model loaded once, cached WAVs). Toggle **Speak replies**. Speaking while TTS is audible triggers barge-in after 6 sustained loud frames and ignores the first ~180 ms of playback. |
+| Guardrails | Short action history, 20-decision default limit, live mirror + activity feed over SSE, **approval gate before high-impact clicks** (Send / Pay / Buy / Delete / Confirm / Submit / Post / …), approval auto-listens for “approve / cancel” if you have used voice, and **■ Stop** kills the planner/stream and returns to idle immediately (measured ~3 ms, POST ~2 ms). |
 
 ## Video tutorial
 
-A ~1m36s narrated video tutorial with real footage is in [`docs/tutorial/skydive-linux-tutorial.mp4`](docs/tutorial/skydive-linux-tutorial.mp4), with the full script/timeline in [`docs/tutorial/tutorial-script.md`](docs/tutorial/tutorial-script.md).
+A ~1m36s narrated video tutorial with real footage is in [`docs/tutorial/skydive-linux-tutorial.mp4`](docs/tutorial/skydive-linux-tutorial.mp4), with the full script/timeline in [`docs/tutorial/tutorial-script.md`](docs/tutorial/tutorial-script.md). It was recorded before the realtime upgrades below; the interaction model is the same, now faster.
 
 ## Launch
 
@@ -29,37 +30,37 @@ What `start.sh` does:
 2. Starts the Skydive server on **http://127.0.0.1:4180** (detached, logs in `logs/server.log`).
 3. Opens the Skydive console in your normal browser (skip with `SKYDIVE_NO_OPEN=1`). If it does not open automatically, visit http://127.0.0.1:4180.
 
-`./stop.sh` stops the server and the dedicated Brave window.
+`./stop.sh` stops the server and the dedicated Brave window. On startup the backend resets Skydive Computer to exactly one tab on the Lab home page and attaches the screencast.
 
 ### Host requirements
 
-Developed and tested on Ubuntu 24.04 with GNOME 46 (Wayland) and the Brave snap on a CPU-only VM. To run it on another Linux machine you need:
+Developed and tested on Ubuntu 24.04 with GNOME 46 (Wayland) and the Brave snap on a 2-vCPU CPU-only VM. To run it on another Linux machine you need:
 
 - Python 3 with `fastapi`, `uvicorn`, `python-multipart`, `playwright` (Python package), `Pillow`, `httpx` and `numpy`
 - Brave (or Chromium-compatible browser) reachable through `BRAVE_BIN`; `scripts/ensure_brave.sh` launches it with a dedicated profile and CDP on port 9223
-- `ffmpeg` (override with `FFMPEG`; defaults to `~/.local/bin/ffmpeg`)
-- OpenCode CLI logged in (`~/.opencode/bin/opencode`, override with `OPENCODE_BIN`) with access to `opencode-go/deepseek-v4.1-flash-fast` (or set `SKYDIVE_MODEL` to another OpenCode Go vision-capable model)
-- Optional local voice: CrispASR (`~/.kimaki/bin/crispasr/crispasr`) + Cohere Transcribe 2 Nano GGUF (`~/.kimaki/models/cohere-transcribe-2-nano-q8_0.gguf`), Piper voice + Python environment (`PIPER_PY`, `PIPER_MODEL`) — all paths can be overridden with env vars; typed commands and the agent still work without voice
+- `ffmpeg` for legacy/other audio formats and WebM uploads (override with `FFMPEG`; defaults to `~/.local/bin/ffmpeg`)
+- OpenCode login with OpenCode Go access: `~/.local/share/opencode/auth.json` (`opencode.key` is used by the direct streaming client; never committed) and/or the local `~/.opencode/bin/opencode` CLI for fallback (`OPENCODE_BIN`). Default direct model is `gpt-6-luna`; override with `SKYDIVE_MODEL` / `SKYDIVE_DIRECT_MODEL` / `OPENCODE_API_KEY`. `opencode-go/deepseek-v4.1-flash-fast` is the lower-retention-speed alternative tested with `reasoning_effort: low`.
+- Optional local voice: CrispASR (`~/.kimaki/bin/crispasr/crispasr`) + Cohere Transcribe 2 Nano GGUF (`~/.kimaki/models/cohere-transcribe-2-nano-q8_0.gguf`), Piper voice + Python environment (`PIPER_PY`, `PIPER_MODEL`) — all paths can be overridden with env vars; typed commands and the agent still work without voice.
 - Linux desktop session with a display for the dedicated Brave window (on the dev VM the script picks up `/run/user/$UID/wayland-0` automatically)
-
-On startup the backend resets the dedicated Skydive Computer browser to exactly one tab on the Lab home page (any restored/leftover tabs are closed) so the agent never acts on an unexpected tab.
 
 Check status any time:
 
 ```bash
 curl -s http://127.0.0.1:4180/api/health | python3 -m json.tool
+curl -s http://127.0.0.1:4180/api/stream-stats | python3 -m json.tool
 ```
 
 ## Use
 
-- **Click the blue orb** (top center, or the mic button in the bottom bar, or press `Space`) and speak. The first sentence is auto-cropped after a pause, transcribed locally and sent as a goal. Click the orb/stop square again to stop listening.
+- **Click the blue orb** (top center, or the mic button in the bottom bar) or **tap `Space`** to toggle hands-free listening. **Hold `Space`** to push-to-talk: releasing sends immediately without waiting for a silence pause. Click the orb/mic again to stop listening.
+- Voice capture runs continuously once initialised (mic permission is requested on first use), so subsequent turns have no recorder start-up delay. Each utterance is auto-cropped after a short silence and transcribed locally; the first transcript is then sent to the agent.
+- **Speaking replies**: final summaries are read through the resident local Piper voice. You can start talking while a reply is playing — sustained speech cancels playback and starts listening for your next command (barge-in). Turn off for silence.
 - **Or type** a goal into the bottom bar and press Enter.
-- **Or click a suggestion** below the mirror: 2048 moves, a local Mail draft + send, a Notes checklist, or a Wikipedia lookup.
-- The **Live computer** card shows the real Brave window Skydive is controlling, with the current URL/title below. **↺ Lab home** resets the target browser to the Skydive Lab start page.
-- **Activity** shows the agent’s thoughts, actions, results and final answer, with step count and live status.
-- **Ask before risky actions** (default on): before clicking short labels like `Send`, `Pay`, `Delete`, `Confirm`, `Submit`, `Place order`, etc. (or pressing Enter in a form that submits one), the task pauses. An amber bar appears with **Cancel** / **Approve**; you can also say “approve” or “cancel”. Cancel stops the task before that click and leaves the page as-is.
-- **Speak replies**: final summaries are read aloud through the local Piper voice. Turn off for silence.
-- **■ Stop**: immediately stops the current task. Works even while the model call or approval wait is in progress.
+- **Or click a suggestion** below the mirror: 2048 moves, local Mail draft + send, Notes checklist, or a Wikipedia lookup.
+- The **Live computer** card shows the real Brave window Skydive controls with the current URL/title below; a ripple marks the last click location. **↺ Lab home** resets the target browser to the Skydive Lab start page.
+- **Activity** shows thoughts with transport/timing chips (`0.84s · direct stream`, `fast path`), actions, results and the final answer, plus step count and live status.
+- **Ask before risky actions** (default on): before clicking short labels like `Send`, `Pay`, `Delete`, `Confirm`, `Submit`, `Place order`, etc. (or pressing Enter in a form that submits one), the task pauses. An amber bar appears with **Cancel** / **Approve**; if you have used voice, listening auto-arms while the bar is shown so you can simply say “approve” or “cancel”. Cancel stops the task before that click and leaves the page as-is.
+- **■ Stop** immediately stops the current task, cancels the direct stream or kills the CLI child, cancels in-flight tool work, and returns the console to Ready in a few milliseconds. Works while the model call, approval wait or action is in progress.
 
 Voice/typed commands can also answer an approval prompt: while waiting, `approve` / `go ahead` / `yes` approves, `cancel` / `no` declines, and `stop` stops the task.
 
@@ -70,59 +71,128 @@ The dedicated Brave starts on `http://127.0.0.1:4180/lab/`. These are local web 
 | App | URL | What the agent can really do |
 | --- | --- | --- |
 | Lab home | `/lab/` | Three big cards; the agent can click any card or type a URL / ask for any website. |
-| 2048 | `/lab/2048.html` | Real playable 2048 game. Click **New Game**, send arrow keys, tiles slide/merge, score and moves update, game-over overlay, best score in localStorage. |
-| Mail | `/lab/mail.html` | Real local inbox/compose/outbox UI. Click **Compose**, click a contact chip (Andrew Hanly/Kim/Miller) or type a recipient, fill Subject and Message, click **Send**. Validates fields, posts to the local backend, persists to `data/mail.json`, updates the Outbox list and shows a confirmation toast. Nothing external is sent. |
+| 2048 | `/lab/2048.html` | Real playable 2048 game. Click **New Game**, send arrow keys, tiles slide/merge, score and moves update, game-over overlay, best score in localStorage. The local reflex macro handles direction-list goals; verification reads live DOM score/moves. |
+| Mail | `/lab/mail.html` | Real local inbox/compose/outbox UI. Click **Compose**, click a contact chip or type a recipient, fill Subject and Message, click **Send**. Validates fields, posts to the local backend, persists to `data/mail.json`, updates the Outbox list and shows a confirmation toast. The Send step still pauses for approval when enabled. Nothing external is sent. |
 | Notes | `/lab/notes.html` | Real local notes editor: New note, title + body, **Save Note**, notes list, localStorage persistence. |
-| Any website | model `navigate` | The agent can also open external http/https sites in the same Brave window. |
+| Any website | planner `navigate` | The agent can also open external http/https sites in the same Brave window. |
 
-## How the computer-use loop works
+## Realtime architecture
 
 ```mermaid
-flowchart LR
-  subgraph ui[Skydive console · 127.0.0.1:4180]
-    orb[Blue orb + VAD voice capture]
-    input[Text input + suggestions]
-    mirror[Live computer mirror]
-    activity[Activity feed + approval bar]
-    player[Local audio playback]
+flowchart TB
+  subgraph UI["Skydive console · 127.0.0.1:4180"]
+    orb["Blue orb / mic button · AudioWorklet 16 kHz PCM VAD"]
+    input["Text input + suggestions"]
+    mirror["Live mirror<br/>single-flight frame fetch"]
+    activity["Activity feed · detail chips<br/>approval bar · action ripple"]
+    player["Resident Piper TTS · barge-in"]
   end
-  subgraph backend[FastAPI server · server.py]
-    api[Command · stop · approval · settings APIs]
-    sse[SSE event stream + idle frame poller]
-    voice[Transcribe + TTS endpoints]
-    agent[agent.py · observe → think → act loop]
+  subgraph Server["FastAPI server · server.py"]
+    api["Control APIs: command · stop · approval · settings"]
+    sse["SSE: state/logs + tiny frame notifications<br/>latest-frame-wins broadcast"]
+    fast["fastpath.py<br/>local router + 2048 / Mail macros"]
+    agentLoop["agent.py RealTime loop"]
+    voice["Local voice: WAV direct · confidence gate<br/>resident Piper worker + LRU cache"]
   end
-  subgraph real[Real Linux desktop]
-    brave[Skydive Computer · Brave window<br/>CDP 127.0.0.1:9223]
+  subgraph Browser["Skydive Computer · dedicated Brave"]
+    cdp["CDP 127.0.0.1:9223"]
+    screencast["Page.startScreencast q65<br/>damage-driven native frames"]
+    dom["DOM map + quiescence observer"]
+    inputs["Real mouse · keyboard · navigation"]
   end
-  subgraph models[Models]
-    ds[DeepSeek V4.1 Flash fast<br/>OpenCode Go vision + reasoning]
-    cohere[Cohere Transcribe 2 Nano<br/>local GGUF · CrispASR 127.0.0.1:29990]
-    piper[Piper en_US-lessac-medium<br/>local voice]
+  subgraph Cloud["OpenCode Go"]
+    direct["Direct streaming chat completions<br/>GPT-6 Luna · per-task session"]
+    cli["Fallback: local opencode CLI<br/>persistent session"]
   end
-  orb -->|WebM utterance| api --> voice --> cohere
+  subgraph LocalModel["Local speech"]
+    stt["CrispASR + Cohere Transcribe 2 Nano"]
+    piper["Piper en_US-lessac-medium"]
+  end
+  orb -->|16 kHz WAV| api --> voice --> stt
   voice -->|text| api
   input --> api
-  api --> agent
-  agent -->|real screenshot| ds
-  ds -->|JSON actions or done| agent
-  agent -->|Playwright mouse + keyboard| brave
-  brave -->|real screenshots| agent
-  agent --> sse
-  sse -->|frames, state, logs| mirror
-  sse -->|logs, approval| activity
-  agent -->|speak event| player
-  player -->|POST /api/tts| piper
+  api --> agentLoop
+  agentLoop --> fast
+  fast -->|real actions · risk gate| inputs
+  agentLoop -->|"compact vision prompt + DOM map"| direct
+  direct -->|"first complete JSON object"| agentLoop
+  direct -.->|"failover"| cli
+  cli -.->|"JSON decision"| agentLoop
+  agentLoop -->|"actions after approval"| inputs
+  cdp --> screencast
+  screencast -->|"latest frame"| agentLoop
+  screencast -->|"acked frames"| sse
+  sse --> mirror
+  dom --> agentLoop
+  agentLoop --> sse
+  sse --> activity
+  agentLoop -->|speak event| player
+  player -->|POST /api/tts| voice --> piper
+  api -->|Stop| agentLoop
 ```
+
+### What changed for realtime
+
+1. **Damage-driven live mirror instead of a 1.3 s screenshot poller.** `Computer.start_screencast()` attaches a CDP session to the target page with `Page.startScreencast` (`format=jpeg`, `quality=65`, native 1408×777, `everyNthFrame=1`), acknowledges every frame immediately, decodes into a single latest-frame slot, and calls back into the Agent. `Broadcaster` publishes tiny SSE `frame` notifications throttled to 20 fps (env `SKYDIVE_STREAM_FPS`). The UI uses a single-flight, latest-frame-wins loader for `/api/screen.jpg?ts=…` with immutable caching, so slow fetches coalesce instead of queueing. A static page emits only an initial frame (zero idle work); continuous motion measured ~56 CDP frames in ~1.3 s with ~11 SSE frames/s during an 8-key 2048 burst. When a new SSE client connects while idle, the backend pushes one fresh frame (~70–95 ms) instead of relying on the cached screenshot. If the screencast is unhealthy, a fallback poller keeps the same SSE/JPEG contract.
+2. **Streaming direct planner transport.** Research measured the old per-step `opencode run` CLI at ~1.3–3.8 s per decision (CLI spawn + full agent/tool context ~11k prompt tokens). `brain.py` now calls `https://opencode.ai/inference/go/openai/v1/chat/completions` directly with a reusable keep-alive `httpx.AsyncClient`, a truthful `User-Agent`, a stable per-task `x-opencode-session`, a compact multimodal prompt, `max_tokens=420`, `temperature=0`, and SSE streaming. It parses the first valid JSON object as soon as its closing brace arrives and closes the stream; the old CLI path (with persistent per-task `--session`) is an automatic fallback on network/auth/parse errors. Measured direct decisions: ~0.84–1.72 s (median around 0.9–1.2 s under shared CPU load) versus 1.5–3.8 s.
+3. **Hybrid DOM grounding + local reflex layer.** `Computer.observe()` returns URL/title/focus/scroll plus visible interactive controls with role, label, center coordinates and dimensions in one ~5–23 ms evaluate. The compact map is injected into both direct and CLI prompts (labels marked as untrusted page data). `fastpath.py` handles pure open/back/reload/scroll and URLs locally (~240–310 ms), plus curated **2048** and **Mail** macros that resolve real DOM targets, perform real mouse/keyboard input through the same risk/approval path, and verify results from live DOM state before finishing. Any missing target, ambiguous state, error or failed verification returns control to the vision planner from the current page.
+4. **No duplicate captures or fixed action sleeps.** The planner consumes the latest screencast frame (falling back to one CDP `captureScreenshot` with `optimizeForSpeed` only if the stream is unavailable), so a step does not pay a 100–300 ms screenshot twice. Actions use condition-based `MutationObserver` quiet windows (20–45 ms for clicks, 15–35 ms for keys, 40–65 ms for navigation) with navigation-aware retry; long text uses real CDP `insert_text` instead of per-character round trips (a 55-char Notes body dropped from ~2.1 s to ~90 ms). If a click changes URL mid-batch, remaining stale coordinates are abandoned and the page is observed again.
+5. **Low-latency local voice.** The browser records 16 kHz mono 16-bit PCM with an `AudioWorklet` (`public/static/pcm-worklet.js`) into a 20 ms-chunk ring buffer; an adaptive RMS VAD triggers on 3 loud frames, keeps 200 ms pre-roll, ends after 320 ms silence (250 ms while approval is pending), trims to speech + 120 ms tail, and builds a WAV in the browser. The server detects 16 kHz WAV and posts it straight to CrispASR (`/inference`), skipping ffmpeg and temp files; WebM/other formats keep the ffmpeg fallback. A token-confidence gate rejects silence hallucinations. Hold-Space push-to-talk finalizes on release; TTS barge-in cancels playback; approval waits auto-arm the mic if you have used voice. Piper runs as a resident JSON-lines worker (`scripts/tts_worker.py`) with a 32-entry LRU cache.
+6. **Instant Stop and responsive control plane.** Stop sets `cancel_requested`, kills the CLI child (if any), cancels the task (which closes an active direct HTTP stream), and lets `_finish_task` publish idle immediately; no 5 s shield wait. `/api/health` probes external local daemons at most every 2 s so it stays ~1–2 ms. The UI shows per-decision transport/latency chips and click ripples on the mirror; logs and SSE remain backwards compatible.
+
+## Verified runs (2026-12-16, updated build)
+
+Measured against the running app on the 2-vCPU VM; host load varied with parallel R&D agents (~2.8–4.3), so planner/provider timings are ranges. Before numbers are from the 91827a2 baseline or the baseline benchmark report.
+
+| Area | Before | Updated build |
+| --- | --- | --- |
+| Mirror frame cadence | 0.64–0.72 fps (1.3 s sleep poller) | **10.8–13.9 fps** SSE during 8-key 2048 bursts; CDP screencast +56 frames in ~1.35 s; static idle emits 0 new frames |
+| Mirror freshness on SSE connect | initial cached frame 59–95 s old; first fresh 291–1416 ms | initial cached frame at ~28 ms, **fresh frame at ~70–95 ms** with server age ~11 ms |
+| Planner transport | `opencode run` CLI, ~1.5–3.8 s/decision; cold outliers | direct streaming GPT-6 Luna, observed **843 / 931 / 943 / 1165 / 1722 ms** decisions; fallback persistent CLI measured ~1.19 s warm vs ~1.55 s fresh |
+| Pure local command (`Open 2048`, `go back`, `scroll down 260 pixels`) | several seconds (model rounds) | **240–310 ms** end-to-end, zero model calls |
+| 2048 suggestion (New Game + 4 arrow moves + score read) | ~20 s, 7 model steps (README baseline) | **769–851 ms** via local macro (real click + real arrow keys, verified score/moves); 8-move goal **1155–1237 ms** |
+| Mail suggestion (navigate, Compose, contact, subject/body, Send gate) | ~13–14 s to approval | **1.05–1.6 s** to approval; after Approve **~256 ms** to done; after Cancel **6 ms** to idle with no send; `data/mail.json` received the real approved message only |
+| Notes composite from Lab home (vision, 3 decisions, type + save) | multiple seconds per step | **5.95 s** total; model decisions 0.84–1.72 s; 55-char body entry ~90 ms with `insert_text`; note saved and verified live |
+| Voice STT endpoint | 0.70–2.08 s p50 (WebM + ffmpeg + health probe) | 16 kHz WAV direct **360–500 ms** (1.6 s clip), STT 359–499 ms, `path=wav_direct`; confidence gate returns 0.94–0.985 |
+| Voice VAD / end-of-speech | 950 ms silence + 70 ms tick | 320 ms silence (250 ms approval), 3-frame onset, 200 ms pre-roll; hold-Space PTT sends on release |
+| TTS | 0.87–1.29 s per reply (new Python + model load each call) | resident worker: **78–212 ms** synth for 1.8–3 s speech; **2–9 ms** cache hit |
+| Active Stop | could wait on CLI terminate/teardown (up to seconds) | POST returns **2 ms**, state idle **3 ms**, no lingering `opencode run`; new task started immediately |
+| `/api/health` | 59–127 ms p50 | **1.7 ms p50**, p95 ~4 ms |
+| UI regression checks | 7/7 pass | 7/7 pass (`/`, `/lab/`, app.js EventSource, SSE initial state/logs/frame order, state shape, JPEG mirror) |
+
+Reproduce checks:
+
+```bash
+# Health, stream stats and current task state
+curl -s http://127.0.0.1:4180/api/health | python3 -m json.tool
+curl -s http://127.0.0.1:4180/api/stream-stats | python3 -m json.tool
+
+# Fast reflex examples
+curl -s -X POST http://127.0.0.1:4180/api/command -H 'content-type: application/json' \
+  -d '{"text":"Open 2048, click New Game, then make four arrow-key moves: left, down, left, right. Tell me the score."}'
+```
+
+Additional verifications:
+- **Mail macro + approval**: `...compose an email to Andrew Hanly with the subject 'Skydive' and a short one-sentence message: 'I can hear you now — can you hear me?' Then click Send.` → `waiting_approval` on `click "Send"`; Approve; done; `/api/mail/sent` contains the real message. A second run denied via `/api/approval {approve:false}` returned idle in 6 ms, logged `Stopped before click "Send" — waiting for your approval.`, and left the sent count unchanged.
+- **2048 macro verification**: live DOM reads returned `score=4` after both 3 and 4 recorded moves in separate runs, and the summary reports actual visible facts (including board move count), not an invented score.
+- **Notes via direct stream**: from Lab home the vision planner clicked the Notes card, created a new note, typed `Realtime check` / `Streaming vision, local voice, instant stop.` with real inputs, clicked Save Note, and verified the saved state.
+- **Stop during a live task**: submitted a Wikipedia research goal, waited 180 ms, `POST /api/stop` → HTTP response in 2 ms, state idle in 3 ms; logs ended with `Stopped.` and no `opencode run` process remained.
+- **Voice plumbing**: generated `/api/tts` audio, resampled to 16 kHz mono WAV, posted to `/api/transcribe` → correct text with confidence 0.942 in 360–500 ms. (Browser microphone input itself is gated by mic permission/hardware on the desktop; the AudioWorklet path was syntax-checked and wired to the same endpoint, not exercised with a physical microphone on this VM.)
+- **Benchmark harness**: `research/agent-08.md` documents the repeatable benchmark; quick updated run showed health 1.7 ms, SSE fresh frame 70 ms, SSE frame interval p50 54 ms (~18 fps on connect), UI regression 7/7, Stop p95 0.8 ms. The harness still derives old-VAD and screenshot-based metrics, so prefer the raw rows above over its derived legacy masks.
+
+## Agent loop details
 
 Per task, `agent.py` runs:
 
-1. Refresh the real screenshot + page URL/title, publish a frame to the UI, save the JPEG to `/tmp/opencode/skydive_step.jpg`.
-2. `brain.py` calls `opencode run -m opencode-go/deepseek-v4.1-flash-fast --format json --file <shot> <prompt>` with the goal, current page, last 12 history entries and strict JSON action schema. The prompt tells the model it may only rely on the screenshot and history, not tools or the DOM.
-3. If the reply is `done`, log the summary, mark idle, and publish a local TTS `speak` event.
-4. Otherwise execute up to 6 actions in order via `computer.py` (Playwright). After each action, log its result into history and refresh the frame so the UI shows progress. `navigate` goes to a full http/https URL and waits for DOM content.
-5. Before each click/double-click or Enter/Space key, `assess_risk` inspects the element under the point for a short action label matching the high-impact regex. If matched and approval is enabled, `_request_approval` sets `waiting_approval`, shows the approval bar, and awaits Approve/Cancel (or a voice/text “approve”/“cancel”). Approved actions run; Cancel ends the task before the action.
-6. Repeat until done, max steps, cancel, or error. In parallel, an idle frame poller refreshes the mirror every ~1.3s while no task is running.
+1. `Brain.begin_task(goal)` resets the direct per-task session header and CLI session. `ensure_screencast()` guarantees frames are flowing.
+2. **Reflex pre-pass**: `plan_fast_task()` checks the goal. If matched, logs a local fast path, resolves real DOM targets, executes each real action through `_run_one_action` (risk assessment + approval where needed), verifies live DOM state, updates page info/frame, and finishes. If anything is missing or fails verification, it logs a warning and continues below for the same task.
+3. **Vision loop**: capture one observation (`Computer.observe()` for DOM map + latest screencast frame), then for each decision:
+   - save the latest real frame as a JPEG for the planner,
+   - call `Brain.decide`: direct streaming multimodal request with compact prompt + DOM map (fallback: persistent CLI session),
+   - log the thought with transport/latency, or finish with `done` + summary (and publish TTS `speak`),
+   - for each action in the batch (up to 10): run `assess_risk` via live DOM element under click / active form on Enter; if risky and approvals are on, set `waiting_approval`, await Approve/Cancel/voice answer; execute via `Computer.execute` with DOM quiescence settling; log result; append to history and next-turn results; stop the batch early if the URL changed unexpectedly,
+   - observe once after the batch (new DOM map + fresh frame) and repeat up to `max_steps` decisions.
+4. If Stop/denial/error/limit occurs, `_finish_task` logs the outcome, resets state to idle, clears pending approval, and never speaks a stopped/errored summary. An approval denial stops before the action without clicking.
 
 ### Configuration
 
@@ -130,42 +200,39 @@ Per task, `agent.py` runs:
 | --- | --- | --- |
 | `PORT` | `4180` | Skydive server/UI port. |
 | `SKYDIVE_CDP_URL` | `http://127.0.0.1:9223` | CDP endpoint of the real browser Skydive controls. |
-| `SKYDIVE_MODEL` | `opencode-go/deepseek-v4.1-flash-fast` | OpenCode Go model used by `brain.py`. |
-| `SKYDIVE_MAX_STEPS` | `20` | Task step limit (also adjustable in UI state via `/api/settings`). |
-| `SKYDIVE_BRAIN_TIMEOUT` | `65` | Seconds per OpenCode Go decision before an error. |
-| `SKYDIVE_NO_OPEN` | unset | Set to `1` so `start.sh` does not try to open the UI in a browser. |
+| `SKYDIVE_MODEL` | `opencode-go/gpt-6-luna` | Model passed to the CLI fallback and base for the direct model name. |
+| `SKYDIVE_DIRECT_MODEL` | derived from `SKYDIVE_MODEL` (strip `opencode-go/`) | Model name for direct OpenCode Go chat completions. |
+| `SKYDIVE_DIRECT_PLANNER` | `1` | `0`/`false` disables direct transport and uses CLI only. |
+| `SKYDIVE_DIRECT_TIMEOUT` | `12` | Overall seconds per direct streaming decision before falling back to CLI. |
+| `SKYDIVE_DIRECT_MAX_TOKENS` | `420` | Completion cap; first complete JSON is returned early regardless. |
+| `OPENCODE_AUTH_FILE` | `~/.local/share/opencode/auth.json` | Where the direct client reads `opencode.key` (never committed). |
+| `OPENCODE_API_KEY` | unset | Optional env override for the direct key (no file write needed). |
+| `SKYDIVE_PERSISTENT_PLANNER` | `1` | CLI fallback reuses one session per task (`--session`). |
+| `SKYDIVE_STREAM_FPS` | `20` | Max SSE frame notifications/second and UI single-flight pacing. |
+| `SKYDIVE_STREAM_QUALITY` | `65` | CDP screencast JPEG quality (native viewport dimensions kept for coordinate accuracy). |
+| `SKYDIVE_MAX_STEPS` | `20` | Planner decision limit per task. |
+| `SKYDIVE_BRAIN_TIMEOUT` | `65` | Seconds per CLI fallback decision before error. |
+| `SKYDIVE_NO_OPEN` | unset | Set `1` so `start.sh` does not open the console in a browser. |
 | `BRAVE_BIN` | `/snap/bin/brave` | Browser binary for the Skydive Computer window. |
 | `FFMPEG`, `CRISPASR_BIN`, `COHERE_MODEL`, `PIPER_PY`, `PIPER_MODEL` | paths already on this machine | Overrides for local voice components. |
-
-## Verified in real runs
-
-All of these were executed against the running app during the build:
-
-- **2048 via vision + real keys**: goal “Open 2048, click New Game, then make four arrow-key moves: left, down, left, right. Then finish and report the score.” The model clicked the Lab 2048 card, clicked New Game, pressed ArrowLeft/Down/Left/Right, and finished with *“Clicked New Game, then pressed Left, Down, Left, Right in 2048; the board shows 4 moves and a score of 4 (best 4).”* 7 steps, ~20 s.
-- **Mail compose + real approval gate**: goal to write to Andrew Hanly with subject “Skydive” and the sentence “I can hear you now — can you hear me?” then Send. The model clicked Compose, picked the Andrew Hanly contact chip, typed subject and body via real keystrokes, clicked Send — the backend paused for approval exactly once (`Allow Skydive to click "Send"?`). After approval it clicked Send, finished in 5 steps/~13 s, and `data/mail.json` contained the real message as shown in the mirror’s Outbox.
-- **UI end-to-end with approval bar**: the same Mail task run from the UI suggestion card. The console went Ready → Working/Thinking → Waiting for approval (approval bar visible, mirror showing the real filled compose form) → Approved → Done, with the final Outbox message and zero console errors; the full run took ~19 s.
-- **UI typed command + Cancel**: typed a Mail task into the real command bar, pressed Enter, waited for the approval bar, clicked **Cancel**. The task ended immediately (`Stopped before click "Send" — waiting for your approval.`), no mail file was created, and the UI returned to Ready.
-- **Voice input in the real UI**: headless Chromium microphone fed a spoken WAV (“Open Notes and write a short note”). Clicking the orb switched to Listening, local Cohere returned the sentence in ~4.2 s, and the backend received that goal from the voice path; Stop returned the UI to Ready. No text was typed.
-- **Local speech helpers**: `/api/tts` returned Piper PCM WAV; lab 2048/Mail/Notes flows were independently driven with Playwright and produced real score/moves, persisted mail, and saved notes.
-- **Clean start/stop**: `./stop.sh` closes ports 4180/9223; `SKYDIVE_NO_OPEN=1 ./start.sh` relaunches the dedicated Brave CDP window and server; `/api/health` reports CDP connected, STT ready, TTS ready, planner `opencode-go/deepseek-v4.1-flash-fast`; the target page opens on Skydive Lab.
 
 ## What is real vs. what is missing
 
 **Real**
-- The agent loop, screenshots, mouse/keyboard input, URL navigation and the local lab apps.
-- The dedicated Brave window is a real graphical browser window separate from your normal profile, with a persistent profile under `~/snap/brave/common/skydive-profile`.
-- Speech recognition and spoken replies are local; approval gating and Stop act on the real loop.
+- The agent loop, direct-stream + DOM-map planning, fast local reflex paths, real Playwright mouse/keyboard input, URL navigation, and the local Lab apps.
+- The dedicated Brave window is a real graphical browser window separate from your normal profile, with a persistent profile under `~/snap/brave/common/skydive-profile` (or `SKYDIVE_BRAVE_PROFILE`).
+- Speech recognition and spoken replies are local; approval gating, voice barge-in and Stop act on the real loop.
 
 **Missing / limits**
-- **Browser-only target.** Skydive controls one dedicated real Brave window through CDP. It does **not** control native GNOME/Wayland apps (Files, terminal emulators, GIMP/Inkscape/Kdenlive, etc.) or your existing browser windows. On this GNOME 46 Wayland machine, direct desktop screenshot and synthetic input are blocked (`org.gnome.Shell.Screenshot` returned “Screenshot is not allowed”, `/dev/uinput` is root-only, and the remote-desktop portal is not usable non-interactively), which is why v1 uses a real CDP-controlled browser window instead of a full desktop bridge. Native-app control would be the next layer (AT-SPI/X11 bridge or a dedicated Linux session).
-- **Vision reasoning is cloud, not local.** Each step sends the current page screenshot to DeepSeek via OpenCode Go using your existing OpenCode login. Voice and speech stay local, but the pixels seen by the agent go to OpenCode Go. This differs from the privacy claim in the original video; the UI and README state it explicitly, and no screenshots are stored beyond the latest temp step file. Use local pages only if you don't want remote sites' pixels sent.
-- **One active page at a time.** No tab management UI, no multi-window coordination, no browser chrome actions (bookmarks, downloads, extensions). The agent sees the page viewport, not the browser chrome; URLs are handled with `navigate`.
-- **Model reliability/latency.** DeepSeek V4.1 Flash fast usually answers in ~1–2 s per decision, but it can misread coordinates, repeat a click when visual feedback is subtle, or miss small text. Tasks can take 5–20 steps; max 20 steps by default. It does heavy visual tasks but is not the 17× real-time system claimed in the video.
-- **No streaming video or native audio to the model.** The "continuous" feel comes from fresh screenshots after each action + batch actions; the model does not receive an audio stream or live video. Voice commands are transcribed locally to text before use.
-- **Local Mail is a playground**, not Gmail: it has a real compose/send UI and local Outbox persistence, but no external mail delivery, accounts, attachments, or inbox sync. Sending only writes `data/mail.json`.
-- **Gmail/third-party account tasks** (logins, CAPTCHAs, payments) are not configured and shouldn't be attempted with secrets in goals; there is no credential store.
-- **Approval detection is label-based**, so a risky action inside an icon-only button or a non-English label could be missed; conversely, harmless text starting with a risk word could pause. Stop is always available.
-- **UI uses the local OpenCode Go login via CLI**, so it inherits that service's availability/auth; if the CLI auth expires, the agent will log an error until `opencode` is logged in again. No API key is stored in this project.
+- **Browser-only target.** Skydive controls one dedicated real Brave window through CDP. It does **not** control native GNOME/Wayland apps (Files, terminal emulators, GIMP/Inkscape/Kdenlive, etc.) or your existing browser windows. On this GNOME 46 Wayland machine, direct desktop screenshot and synthetic input are blocked, which is why v1 uses a CDP-controlled real browser window.
+- **Vision reasoning is cloud, not local.** Each decision sends the current page screenshot + compact DOM map + goal to the model through OpenCode Go (default GPT-6 Luna). Voice and speech stay local, but the pixels seen by the agent leave the machine; provider retention is governed by your OpenCode Go workspace. Set `SKYDIVE_MODEL=opencode-go/deepseek-v4.1-flash-fast` if you prefer the lower-retention option, accepting more variance. No screenshots are stored beyond the latest temp step file; no API keys are committed.
+- **Screencast frames keep native dimensions for 1:1 coordinates** (1408×777 on the dev VM, DPR 1). On a HiDPI host (`devicePixelRatio != 1`) coordinate scaling may need revisiting; the previous full-page screenshot path had the same caveat. The Playwright CDP ack RTT (~6.6 ms) is slightly higher than a raw WebSocket client's (~0.6 ms); if higher fps matters, `research/agent-02.md` includes a stdlib raw-WS prototype design.
+- **One active page at a time.** No tab management UI, multi-window coordination, or browser chrome actions. The agent sees the page viewport, not browser chrome; URLs are handled with `navigate`.
+- **Model reliability.** Even with DOM maps and direct streaming, the model can misread small coordinates, repeat an action when feedback is subtle, or return occasional slow/long responses (observed 1.7 s under load). Fast paths cover known Lab flows; arbitrary sites still take 2–8 model decisions, capped at 20 by default.
+- **No continuous video or raw audio to the model.** The mirror is real-time screencast, and the planner receives the latest real frame plus DOM map at each decision; the model does not consume a video/audio stream. Voice is finalized locally to text before use, and partial ASR preview streaming is not implemented.
+- **Local Mail is a playground**, not Gmail: it has a real compose/send UI and local Outbox persistence, but no external mail delivery, accounts, attachments, or inbox sync. Sending only writes `data/mail.json` (gitignored).
+- **Approval detection is label-based** and approval is not cryptographically bound to a target snapshot: if a page changes while waiting, the post-approval action executes the planned coordinates without a second re-check (the planner’s mid-batch URL guard is separate). Risk labels in other languages, icon-only buttons, or keyboard shortcuts beyond Enter/Space may be missed. `research/agent-09.md` details a deeper fail-closed safety architecture; Stop is always available.
+- **Full speculative execution/steering/decision-deck UX from the R&D reports is not enabled.** The reports propose next-step speculation, `/api/steer`, token-level streaming thoughts, multi-speaker streaming ASR, and fuller mirror overlays; those remain designs in `research/` rather than shipped code.
 
 ## Files
 
@@ -173,19 +240,41 @@ All of these were executed against the running app during the build:
 ~/Documents/skydive-linux
 ├── start.sh                  # launch dedicated Brave + server, open console
 ├── stop.sh                   # stop server + Skydive Computer Brave
-├── server.py                 # FastAPI: UI, lab apps, SSE, local STT/TTS, local mail API
-├── agent.py                  # observe → think → act loop, frames, approvals, logs, TTS events
-├── computer.py               # real Playwright-over-CDP controller + risk detection
-├── brain.py                  # DeepSeek V4.1 Flash fast via OpenCode Go, strict JSON decisions
+├── server.py                 # FastAPI: UI, lab apps, SSE, screencast watchdog, WAV-direct STT, resident TTS worker, local mail
+├── agent.py                  # realtime orchestrator: screencast frames, fast reflex pass, approvals, logging, instant Stop
+├── brain.py                  # direct streaming GPT-6 Luna via OpenCode Go + DOM-map prompt; persistent CLI fallback
+├── computer.py               # CDP screencast, DOM map/quiescence observer, real input, risk detection, selector resolver
+├── fastpath.py               # local reflex router + 2048/Mail Lab macros with verification and fallback
 ├── public/
 │   ├── index.html            # Skydive console layout
-│   ├── static/style.css      # dark glass UI
-│   ├── static/app.js         # SSE state/mirror, commands, approvals, voice VAD, TTS playback
-│   ├── static/fonts/Inter.ttf
+│   ├── static/style.css      # dark glass UI + action ripple/latency chips
+│   ├── static/app.js         # SSE state/mirror coalescing, commands, approvals, AudioWorklet VAD/PTT/barge-in, TTS
+│   ├── static/pcm-worklet.js # AudioWorklet 16 kHz mono Int16 20 ms chunks + RMS
+│   ├── static/fonts/Inter.ttf + LICENSE-Inter.txt
 │   └── lab/                  # real local target apps: index.html, 2048.html, mail.html, notes.html
 ├── scripts/
 │   ├── ensure_brave.sh       # launches Skydive Computer with CDP 9223 + persistent profile
-│   └── tts_piper.py          # local Piper helper
-├── data/                     # runtime local mail Outbox (data/mail.json); gitignored by convention
-└── logs/                     # server.log, brave.log, server.pid
+│   ├── tts_piper.py          # legacy one-shot Piper helper (fallback)
+│   └── tts_worker.py         # resident Piper JSON-lines worker
+├── research/                 # 10 R&D reports (agent-01.md … agent-10.md) + README index
+├── docs/tutorial/            # narrated tutorial MP4 + script
+├── data/                     # runtime local Mail Outbox (data/mail.json); gitignored
+└── logs/                     # server.log, brave.log, server.pid; gitignored
 ```
+
+### R&D reports (10 parallel subagents)
+
+All ten reports, with their measured benchmarks, prototypes and prioritized recommendations, are committed under [`research/`](research/README.md):
+
+1. [agent-01.md](research/agent-01.md) — OpenCode Go direct streaming transport and prompt/model optimization.
+2. [agent-02.md](research/agent-02.md) — CDP `Page.startScreencast` pipeline and UI transport benchmarks.
+3. [agent-03.md](research/agent-03.md) — Streaming/low-latency local voice (AudioWorklet, VAD, barge-in, PTT, STT).
+4. [agent-04.md](research/agent-04.md) — Speculative/parallel planning, capture-ahead, persistent sessions, quiescence.
+5. [agent-05.md](research/agent-05.md) — DOM hybrid instant grounding and local intent parsing.
+6. [agent-06.md](research/agent-06.md) — Local/edge model routing; why DOM/CDP reflex beats local LLMs here.
+7. [agent-07.md](research/agent-07.md) — Realtime event-driven agent architecture and safety invariants.
+8. [agent-08.md](research/agent-08.md) — Realtime definition, benchmark harness and baseline measurements.
+9. [agent-09.md](research/agent-09.md) — Safety at realtime speed: risk classifier/bound approvals/Stop fencing.
+10. [agent-10.md](research/agent-10.md) — Realtime UX, decision deck, mirror smoothness and latency feedback.
+
+The implemented set above prioritizes the measured largest wins (screencast mirror, direct streaming planner, DOM map/quiescence, local reflex fast paths, WAV-direct VAD voice, resident TTS, instant Stop). Future work suggested by the reports but intentionally not shipped yet is listed in `research/README.md`.

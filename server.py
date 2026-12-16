@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import os
 import re
@@ -18,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from agent import Agent
+from agent import Agent, STREAM_FPS
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
@@ -35,6 +37,7 @@ CRISP_PORT = int(os.environ.get("SKYDIVE_STT_PORT", "29990"))
 PIPER_PY = os.environ.get("PIPER_PY") or str(HOME / ".kimaki/projects/kimaki/voice-agent/local/.venv/bin/python")
 PIPER_MODEL = os.environ.get("PIPER_MODEL") or str(HOME / ".kimaki/models/piper/en_US-lessac-medium.onnx")
 PIPER_SCRIPT = ROOT / "scripts/tts_piper.py"
+TTS_WORKER_SCRIPT = ROOT / "scripts/tts_worker.py"
 TMP = Path("/tmp/opencode/skydive-linux")
 TMP.mkdir(parents=True, exist_ok=True)
 MAIL_FILE = DATA / "mail.json"
@@ -45,16 +48,30 @@ agent = Agent()
 
 
 # ---------- local speech helpers (run in threadpool) ----------
-def _crisp_healthy() -> bool:
+_HTTP = httpx.Client(
+    timeout=httpx.Timeout(180.0, connect=2.0),
+    limits=httpx.Limits(max_connections=12, max_keepalive_connections=6),
+)
+_crisp_ready_at = 0.0
+
+
+def _crisp_healthy(fresh: bool = False) -> bool:
+    global _crisp_ready_at
+    now = time.monotonic()
+    if not fresh and now - _crisp_ready_at < 3.0:
+        return True
     try:
-        r = httpx.get(f"http://127.0.0.1:{CRISP_PORT}/health", timeout=0.8)
-        return r.status_code == 200
+        r = _HTTP.get(f"http://127.0.0.1:{CRISP_PORT}/health", timeout=0.8)
+        if r.status_code == 200:
+            _crisp_ready_at = now
+            return True
     except Exception:
-        return False
+        pass
+    return False
 
 
 def ensure_crisp(timeout_s: float = 70.0) -> bool:
-    if _crisp_healthy():
+    if _crisp_healthy(fresh=True):
         return True
     if not (Path(CRISP_BIN).is_file() and Path(COHERE_MODEL).is_file()):
         return False
@@ -65,35 +82,100 @@ def ensure_crisp(timeout_s: float = 70.0) -> bool:
     )
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        if _crisp_healthy():
+        time.sleep(0.25)
+        if _crisp_healthy(fresh=True):
             return True
-        time.sleep(0.35)
     return False
 
 
-def transcribe_audio_blocking(raw_path: str, wav_path: str) -> tuple[str | None, str]:
+def _is_pcm16k_wav(raw: bytes) -> bool:
+    if len(raw) < 44 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        return False
     try:
-        conv = subprocess.run(
-            [FFMPEG, "-v", "error", "-y", "-i", raw_path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav_path],
-            capture_output=True, text=True, timeout=45,
-        )
-        if conv.returncode != 0:
-            return None, f"Could not decode audio: {(conv.stderr or '')[:200]}"
+        with wave.open(io.BytesIO(raw), "rb") as w:
+            return (w.getnchannels() == 1 and w.getsampwidth() == 2
+                    and w.getframerate() == 16000 and w.getnframes() > 0)
+    except Exception:
+        return False
+
+
+def _crisp_infer(wav_bytes: bytes) -> tuple[dict | None, str]:
+    global _crisp_ready_at
+    if not _crisp_healthy():
         if not ensure_crisp():
             return None, "Local speech recognizer is not available (missing CrispASR/Cohere files)."
-        with open(wav_path, "rb") as f:
-            r = httpx.post(
+    for attempt in range(2):
+        try:
+            r = _HTTP.post(
                 f"http://127.0.0.1:{CRISP_PORT}/inference",
-                files={"file": ("utterance.wav", f, "audio/wav")},
+                files={"file": ("utterance.wav", wav_bytes, "audio/wav")},
                 data={"language": "en", "response_format": "json"},
                 timeout=180.0,
             )
-        if r.status_code != 200:
-            return None, f"Speech recognizer HTTP {r.status_code}"
-        data = r.json()
-        return str(data.get("text") or "").strip(), ""
+            if r.status_code == 200:
+                _crisp_ready_at = time.monotonic()
+                return r.json(), ""
+            err = f"Speech recognizer HTTP {r.status_code}"
+        except Exception as exc:
+            err = str(exc)
+        # Server may have gone away; try bringing it back once.
+        _crisp_ready_at = 0.0
+        if attempt == 0 and ensure_crisp():
+            continue
+        return None, err
+    return None, "Speech recognizer failed"
+
+
+def transcribe_bytes_blocking(raw: bytes) -> tuple[str | None, str, dict]:
+    """Transcribe browser audio. 16 kHz mono s16 WAV is forwarded untouched (no ffmpeg/temp files);
+    other formats (WebM/m4a/other WAV) still fall back to ffmpeg for backwards compatibility."""
+    info: dict = {}
+    try:
+        if _is_pcm16k_wav(raw):
+            wav_bytes = raw
+            info["path"] = "wav_direct"
+        else:
+            stem = f'upload-{uuid.uuid4().hex}'
+            raw_path = TMP / f"{stem}.upload"
+            wav_path = TMP / f"{stem}.wav"
+            raw_path.write_bytes(raw)
+            try:
+                conv = subprocess.run(
+                    [FFMPEG, "-v", "error", "-y", "-i", str(raw_path), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_path)],
+                    capture_output=True, text=True, timeout=45,
+                )
+                if conv.returncode != 0:
+                    return None, f"Could not decode audio: {(conv.stderr or '')[:200]}", info
+                wav_bytes = wav_path.read_bytes()
+                info["path"] = "ffmpeg"
+            finally:
+                for pp in (raw_path, wav_path):
+                    try:
+                        pp.unlink()
+                    except Exception:
+                        pass
+        try:
+            with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+                info["audio_ms"] = int(round(w.getnframes() / float(w.getframerate()) * 1000))
+        except Exception:
+            pass
+        t0 = time.perf_counter()
+        data, err = _crisp_infer(wav_bytes)
+        info["stt_ms"] = int((time.perf_counter() - t0) * 1000)
+        if data is None:
+            return None, err, info
+        text = str(data.get("text") or "").strip()
+        toks = [t for seg in (data.get("segments") or []) for t in (seg.get("tokens") or [])]
+        confs = [float(t.get("confidence", 1.0)) for t in toks
+                 if str(t.get("text", "")).strip() not in ("", ",", ".", "!", "?", ";" , ":")]
+        conf = (sum(confs) / len(confs)) if confs else 1.0
+        info["confidence"] = round(conf, 3)
+        if text and conf < 0.35:
+            info["rejected"] = "low_confidence"
+            return "", "", info
+        return text, "", info
     except Exception as exc:
-        return None, str(exc)
+        return None, str(exc), info
 
 
 def tts_blocking(text: str) -> tuple[bytes | None, str]:
@@ -118,6 +200,106 @@ def tts_blocking(text: str) -> tuple[bytes | None, str]:
             pass
 
 
+class TTSWorker:
+    """Resident Piper process: loads the voice model once so replies start fast."""
+    def __init__(self):
+        self.proc = None
+        self.ready = False
+        self.lock = asyncio.Lock()
+        self._seq = 0
+
+    def _available(self) -> bool:
+        return Path(PIPER_PY).is_file() and Path(PIPER_MODEL).is_file() and TTS_WORKER_SCRIPT.is_file()
+
+    async def _kill(self):
+        self.ready = False
+        proc = self.proc
+        self.proc = None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=0.4)
+            except Exception:
+                pass
+
+    async def _start(self):
+        if not self._available():
+            raise RuntimeError("Local Piper TTS files not found.")
+        self.proc = await asyncio.create_subprocess_exec(
+            PIPER_PY, str(TTS_WORKER_SCRIPT), PIPER_MODEL,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, limit=12 * 1024 * 1024,
+        )
+        line = await asyncio.wait_for(self.proc.stdout.readline(), timeout=30.0)
+        if not line:
+            raise RuntimeError("TTS worker did not start.")
+        try:
+            info = json.loads(line.decode("utf-8", "replace"))
+        except Exception as exc:
+            raise RuntimeError(f"TTS worker invalid handshake: {exc}")
+        if not info.get("ready"):
+            raise RuntimeError(str(info.get("error") or "TTS worker failed to load voice."))
+        self.ready = True
+
+    async def warm(self):
+        if not self._available():
+            return
+        async with self.lock:
+            if not self.ready or self.proc is None or self.proc.returncode is not None:
+                try:
+                    await self._start()
+                except Exception:
+                    await self._kill()
+
+    async def synthesize(self, text: str) -> bytes:
+        if not self._available():
+            raise RuntimeError("Local Piper TTS files not found.")
+        async with self.lock:
+            last_err = "TTS failed"
+            for attempt in range(2):
+                try:
+                    if not self.ready or self.proc is None or self.proc.returncode is not None:
+                        await self._start()
+                    self._seq += 1
+                    self.proc.stdin.write((json.dumps({"id": self._seq, "text": text}) + "\n").encode("utf-8"))
+                    await self.proc.stdin.drain()
+                    line = await asyncio.wait_for(self.proc.stdout.readline(), timeout=40.0)
+                    if not line:
+                        raise RuntimeError("TTS worker exited unexpectedly.")
+                    obj = json.loads(line.decode("utf-8", "replace"))
+                    if obj.get("ok") and obj.get("audio"):
+                        return base64.b64decode(obj["audio"])
+                    last_err = str(obj.get("error") or "TTS synthesis failed")
+                    await self._kill()
+                except Exception as exc:
+                    last_err = str(exc) or exc.__class__.__name__
+                    await self._kill()
+            raise RuntimeError(last_err)
+
+
+tts_worker = TTSWorker()
+_tts_cache: dict[str, bytes] = {}
+_TTS_CACHE_MAX = 32
+
+
+def _tts_cache_get(text: str) -> bytes | None:
+    data = _tts_cache.get(text)
+    if data is not None:
+        _tts_cache.pop(text)
+        _tts_cache[text] = data  # LRU: newest at the end
+    return data
+
+
+def _tts_cache_put(text: str, data: bytes):
+    _tts_cache.pop(text, None)
+    _tts_cache[text] = data
+    while len(_tts_cache) > _TTS_CACHE_MAX:
+        _tts_cache.pop(next(iter(_tts_cache)))
+
+
 # ---------- mail local persistence ----------
 def _load_mail() -> list[dict]:
     try:
@@ -133,11 +315,18 @@ def _save_mail(items: list[dict]):
 
 # ---------- app lifecycle ----------
 async def frame_poller():
+    """Watchdog + fallback only. CDP screencast is damage-driven and needs no polling when healthy."""
     while True:
-        await asyncio.sleep(1.3)
+        await asyncio.sleep(0.5)
         try:
-            if agent.bus.count > 0 and not agent.running:
+            if not agent.computer._screencast_running:
+                ok = await agent.ensure_screencast()
+                if ok:
+                    continue
+            if not agent.computer._screencast_running and agent.bus.count > 0 and not agent.running:
                 await agent.capture_idle_frame(publish=True)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             pass
 
@@ -149,10 +338,21 @@ async def lifespan(app: FastAPI):
     # Warm the local STT server in the background if the files are present.
     if Path(CRISP_BIN).is_file() and Path(COHERE_MODEL).is_file() and not _crisp_healthy():
         asyncio.create_task(run_in_threadpool(ensure_crisp))
+    # Warm the Piper voice worker in the background (resident, no per-reply model load).
+    asyncio.create_task(tts_worker.warm())
     try:
         yield
     finally:
         poller.cancel()
+        try:
+            await agent.computer.stop_screencast()
+        except Exception:
+            pass
+        try:
+            await agent.brain.aclose()
+        except Exception:
+            pass
+        await tts_worker._kill()
 
 
 app = FastAPI(title="Skydive Linux", lifespan=lifespan)
@@ -178,6 +378,9 @@ async def events(request: Request):
             yield sse({"type": "logs", "logs": agent.logs[-120:]})
             if agent.latest_frame is not None:
                 yield sse({"type": "frame", "ts": agent.frame_ts})
+            # Push a freshly captured frame right after connect so a new viewer never stares at a stale image.
+            if not agent.running:
+                asyncio.create_task(agent.push_fresh_frame())
             while True:
                 if await request.is_disconnected():
                     break
@@ -199,10 +402,31 @@ async def events(request: Request):
 
 
 @app.get("/api/screen.jpg")
-async def screen_jpg():
+async def screen_jpg(request: Request):
     if agent.latest_frame is None:
         return Response(status_code=404)
-    return Response(content=agent.latest_frame, media_type="image/jpeg", headers={"Cache-Control": "no-store, max-age=0"})
+    if request.query_params.get("ts"):
+        # Every frame URL is unique (?ts=...), so let the browser reuse the decoded bytes once.
+        headers = {"Cache-Control": "public, max-age=3600, immutable"}
+    else:
+        headers = {"Cache-Control": "no-store, max-age=0"}
+    return Response(content=agent.latest_frame, media_type="image/jpeg", headers=headers)
+
+
+@app.get("/api/stream-stats")
+async def stream_stats():
+    c = agent.computer
+    return JSONResponse({
+        "screencast_running": bool(c._screencast_running),
+        "screencast_frames": c.screencast_frames,
+        "screencast_error": c.screencast_error,
+        "frame_seq": c.latest_shot_seq,
+        "frame_ts": c.latest_shot_ts,
+        "frame_size": list(c.latest_shot_size) if c.latest_shot_size else None,
+        "fps_target": STREAM_FPS,
+        "action_timings": c.action_timings[-20:],
+        "last_settle_ms": c.last_settle_ms,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/state")
@@ -306,23 +530,13 @@ async def transcribe(audio: UploadFile = File(...)):
     raw = await audio.read()
     if len(raw) > 40 * 1024 * 1024:
         return JSONResponse({"ok": False, "error": "Audio clip too large (max 40 MB)."}, status_code=413)
-    stem = f"upload-{uuid.uuid4().hex}"
-    raw_path = TMP / f"{stem}.upload"
-    wav_path = TMP / f"{stem}.wav"
-    raw_path.write_bytes(raw)
-    try:
-        text, err = await run_in_threadpool(transcribe_audio_blocking, str(raw_path), str(wav_path))
-        if text is None:
-            return JSONResponse({"ok": False, "error": err or "Transcription failed."}, status_code=503)
-        if not text:
-            return JSONResponse({"ok": False, "error": "I didn’t hear any words — try again closer to the microphone."}, status_code=422)
-        return JSONResponse({"ok": True, "text": text, "latency_ms": int((time.time() - started) * 1000)})
-    finally:
-        for p in (raw_path, wav_path):
-            try:
-                p.unlink()
-            except Exception:
-                pass
+    text, err, info = await run_in_threadpool(transcribe_bytes_blocking, raw)
+    if text is None:
+        return JSONResponse({"ok": False, "error": err or "Transcription failed."}, status_code=503)
+    if not text:
+        detail = "low confidence (heard only noise)" if info.get("rejected") == "low_confidence" else "no speech detected"
+        return JSONResponse({"ok": False, "error": f"I didn’t catch any words ({detail}) — try again.", "confidence": info.get("confidence")}, status_code=422)
+    return JSONResponse({"ok": True, "text": text, "latency_ms": int((time.time() - started) * 1000), **info})
 
 
 @app.post("/api/tts")
@@ -331,29 +545,64 @@ async def tts(request: Request):
     text = str(body.get("text") or "").strip()[:520]
     if not text:
         return JSONResponse({"ok": False, "error": "Missing text."}, status_code=400)
-    data, err = await run_in_threadpool(tts_blocking, text)
+    cached = _tts_cache_get(text)
+    if cached is not None:
+        return Response(content=cached, media_type="audio/wav", headers={"Cache-Control": "no-store", "X-TTS-Cache": "hit"})
+    started = time.perf_counter()
+    data = None
+    err = ""
+    try:
+        data = await tts_worker.synthesize(text)
+    except Exception as exc:
+        err = str(exc)
+        data, err = await run_in_threadpool(tts_blocking, text)
     if data is None:
-        return JSONResponse({"ok": False, "error": err}, status_code=503)
-    return Response(content=data, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+        return JSONResponse({"ok": False, "error": err or "TTS failed."}, status_code=503)
+    _tts_cache_put(text, data)
+    ms = int((time.perf_counter() - started) * 1000)
+    return Response(content=data, media_type="audio/wav", headers={
+        "Cache-Control": "no-store", "X-TTS-Cache": "miss", "X-TTS-Ms": str(ms),
+    })
+
+
+_health_probe = {"at": 0.0, "cdp": False, "crisp": False}
+
+
+def _check_cdp() -> bool:
+    try:
+        r = httpx.get(f"{CDP_URL}/json/version", timeout=0.8)
+        return r.status_code == 200
+    except Exception:
+        return False
 
 
 @app.get("/api/health")
 async def health():
-    def check_cdp():
-        try:
-            r = httpx.get(f"{CDP_URL}/json/version", timeout=0.8)
-            return r.status_code == 200
-        except Exception:
-            return False
-    crisp = await run_in_threadpool(_crisp_healthy)
-    cdp = await run_in_threadpool(check_cdp)
+    # Probe external local daemons at most every 2s so the endpoint stays fast under UI reloads.
+    now = time.monotonic()
+    if now - _health_probe["at"] > 2.0:
+        crisp, cdp = await asyncio.gather(
+            run_in_threadpool(_crisp_healthy),
+            run_in_threadpool(_check_cdp),
+        )
+        _health_probe.update({"at": now, "cdp": bool(cdp), "crisp": bool(crisp)})
+    crisp = _health_probe["crisp"]
+    cdp = _health_probe["cdp"]
     tts_ready = Path(PIPER_PY).is_file() and Path(PIPER_MODEL).is_file() and PIPER_SCRIPT.is_file()
     return {
         "ok": True,
         "cdp": {"url": CDP_URL, "connected": cdp, "agent_connected": bool(agent.computer.browser is not None and agent.computer.browser.is_connected()) if agent.computer.browser is not None else False},
         "stt": {"url": f"http://127.0.0.1:{CRISP_PORT}", "ready": crisp or (Path(CRISP_BIN).is_file() and Path(COHERE_MODEL).is_file())},
-        "tts": {"ready": tts_ready},
-        "planner": {"model": agent.brain.model, "engine": "OpenCode Go"},
+        "tts": {"ready": tts_ready, "resident": bool(tts_worker.ready)},
+        "planner": {
+            "model": agent.brain.model, "engine": "OpenCode Go",
+            "persistent": bool(agent.brain.persistent),
+            "direct": bool(agent.brain.direct_enabled and agent.brain.direct.available),
+            "direct_model": agent.brain.direct_model,
+            "last_transport": agent.brain.last_transport,
+            "direct_error": agent.brain.last_direct_error,
+        },
+        "stream": {"screencast": bool(agent.computer._screencast_running), "frames": agent.computer.screencast_frames, "fps_target": STREAM_FPS, "error": agent.computer.screencast_error},
         "lab_base": os.environ.get("SKYDIVE_LAB_BASE", f"http://{HOST}:{PORT}"),
     }
 

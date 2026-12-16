@@ -1,8 +1,10 @@
 """Real browser computer: controls a dedicated Brave window over the Chrome DevTools Protocol.
-Every screenshot is real pixels; every click/key/type is real browser input."""
+Every screenshot is real pixels; every click/key/type is real browser input.
+Includes a CDP screencast stream for >=10 fps mirror updates and live observation."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import os
 import re
@@ -15,6 +17,8 @@ from playwright.async_api import async_playwright
 
 LAB_BASE = os.environ.get("SKYDIVE_LAB_BASE", "http://127.0.0.1:4180").rstrip("/")
 CDP_URL = os.environ.get("SKYDIVE_CDP_URL", "http://127.0.0.1:9223").rstrip("/")
+STREAM_QUALITY = int(os.environ.get("SKYDIVE_STREAM_QUALITY", "65"))
+STREAM_FPS = max(1, min(30, int(os.environ.get("SKYDIVE_STREAM_FPS", "15"))))
 
 UI_ORIGIN = LAB_BASE
 RISK_RE = re.compile(
@@ -76,6 +80,127 @@ def safe_int(v: Any, default: int = 0) -> int:
         return default
 
 
+# Runs in the target page after an input to wait for the DOM to settle instead of sleeping blindly.
+QUIET_JS = """async ({minMs, quietMs, timeoutMs}) => {
+  const start = performance.now();
+  let last = start;
+  let muts = 0;
+  let obs = null;
+  try {
+    obs = new MutationObserver((list) => { muts += list.length; last = performance.now(); });
+    obs.observe(document.documentElement || document, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['class','style','disabled','hidden','aria-expanded','aria-selected','aria-checked','aria-hidden','value']
+    });
+  } catch (e) {}
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  while (true) {
+    const now = performance.now();
+    if (now - start >= minMs && now - last >= quietMs) break;
+    if (now - start >= timeoutMs) break;
+    await sleep(14);
+  }
+  try { obs && obs.disconnect(); } catch (e) {}
+  return {ms: Math.round(performance.now() - start), muts: muts};
+}"""
+
+# One fast evaluate returns URL/title + a compact interactive-element map with viewport coordinates.
+OBSERVE_JS = """() => {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+  const sel = 'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],[contenteditable="true"],[onclick],[tabindex]:not([tabindex="-1"])';
+  const out = [];
+  const seen = new Set();
+  let nodes = [];
+  try { nodes = Array.from(document.querySelectorAll(sel)); } catch (e) {}
+  for (const el of nodes) {
+    if (out.length >= 55) break;
+    if (!el || seen.has(el)) continue;
+    seen.add(el);
+    try {
+      const cs = getComputedStyle(el);
+      if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) continue;
+      if (el.closest('[aria-hidden="true"]')) continue;
+      if (el.disabled && el.tagName !== 'DIV') { /* still list disabled buttons */ }
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      if (cx < 0 || cy < 0 || cx > vw || cy > vh) continue;
+      const tag = (el.tagName || '').toLowerCase();
+      let role = (el.getAttribute('role') || '').toLowerCase();
+      let kind = tag;
+      if (tag === 'input') kind = 'input[' + (el.getAttribute('type') || 'text').toLowerCase() + ']';
+      else if (role) kind = role;
+      else if (tag === 'a') kind = 'link';
+      else if (el.getAttribute('contenteditable') === 'true') kind = 'editable';
+      let label = clean(
+        el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') ||
+        el.getAttribute('alt') || el.innerText || (tag === 'input' ? el.value : '') ||
+        el.getAttribute('name') || el.id || ''
+      );
+      if (!label && tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) label = el.name || 'checkbox';
+      if (!label) label = '(unlabeled)';
+      if (label.length > 64) label = label.slice(0, 61) + '...';
+      const item = {
+        kind,
+        label,
+        x: Math.round(cx), y: Math.round(cy),
+        w: Math.round(r.width), h: Math.round(r.height)
+      };
+      if (el.disabled) item.disabled = true;
+      if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) item.checked = !!el.checked;
+      if (tag === 'select') { try { const o = el.options[el.selectedIndex]; if (o) item.selected = clean(o.text).slice(0, 32); } catch (e) {} }
+      out.push(item);
+    } catch (e) {}
+  }
+  const active = document.activeElement;
+  let focus = null;
+  if (active && active !== document.body) {
+    try {
+      focus = {
+        kind: (active.tagName || '').toLowerCase(),
+        label: clean(active.getAttribute('aria-label') || active.getAttribute('placeholder') || active.getAttribute('name') || active.id || '').slice(0, 40),
+        editable: !!(active.matches && active.matches('input,textarea,select,[contenteditable="true"]'))
+      };
+    } catch (e) {}
+  }
+  return {
+    url: location.href,
+    title: document.title || '',
+    viewport: {w: vw, h: vh},
+    scroll: {x: Math.round(window.scrollX || 0), y: Math.round(window.scrollY || 0)},
+    focus,
+    elements: out
+  };
+}"""
+
+
+def format_dom_map(snap: dict | None, limit: int = 44) -> str:
+    """Compact human/LLM-readable rendering of Computer.observe() elements."""
+    if not snap:
+        return ""
+    els = snap.get("elements") or []
+    lines = []
+    for el in els[:limit]:
+        label = str(el.get("label") or "").replace("\n", " ")[:56]
+        extra = []
+        if el.get("disabled"):
+            extra.append("disabled")
+        if "checked" in el:
+            extra.append("checked" if el.get("checked") else "unchecked")
+        if el.get("selected"):
+            extra.append(f'selected="{el.get("selected")}"')
+        suffix = (" [" + ", ".join(extra) + "]") if extra else ""
+        lines.append(
+            f'- {el.get("kind") or "el"} "{label}" @({safe_int(el.get("x"))},{safe_int(el.get("y"))}) '
+            f'{safe_int(el.get("w"))}x{safe_int(el.get("h"))}{suffix}'
+        )
+    if not lines:
+        return "(no clearly visible interactive elements in the viewport)"
+    more = f"\n(+{len(els) - limit} more not shown)" if len(els) > limit else ""
+    return "\n".join(lines) + more
+
+
 class Computer:
     def __init__(self):
         self._pw = None
@@ -83,10 +208,31 @@ class Computer:
         self.context = None
         self.page = None
         self.lock = asyncio.Lock()
+        # ---- screencast / live frame stream ----
+        self._frame_cb = None
+        self._screencast_cdp = None
+        self._screencast_page = None
+        self._screencast_running = False
+        self._screencast_lock = asyncio.Lock()
+        self._obs_cdp = None
+        self._frame_event = asyncio.Event()
+        self.latest_shot: bytes | None = None
+        self.latest_shot_ts: float = 0.0
+        self.latest_shot_size: tuple[int, int] | None = None
+        self.latest_shot_seq: int = 0
+        self.screencast_frames: int = 0
+        self.screencast_started_at: float = 0.0
+        self.screencast_error: str = ""
+        self.last_settle_ms: int = 0
+        self.last_settle_muts: int = 0
+        self.action_timings: list[dict] = []
 
     @property
     def lab_home(self) -> str:
         return f"{LAB_BASE}/lab/"
+
+    def set_frame_callback(self, cb):
+        self._frame_cb = cb
 
     @staticmethod
     def _is_ui_page(page) -> bool:
@@ -118,6 +264,12 @@ class Computer:
         async with self.lock:
             return await self._ensure_locked()
 
+    def _reset_stream_refs(self):
+        self._screencast_cdp = None
+        self._screencast_page = None
+        self._screencast_running = False
+        self._obs_cdp = None
+
     async def _ensure_locked(self):
         if self.browser is not None:
             try:
@@ -130,12 +282,14 @@ class Computer:
             except Exception:
                 pass
             # Drop the stale connection without closing the real browser.
+            self._reset_stream_refs()
             try:
                 if self._pw is not None:
                     await asyncio.wait_for(self._pw.stop(), timeout=3)
             except Exception:
                 pass
             self._pw = self.browser = self.context = self.page = None
+        self._reset_stream_refs()
         self._pw = await async_playwright().start()
         self.browser = await self._pw.chromium.connect_over_cdp(CDP_URL, timeout=15000)
         if not self.browser.contexts:
@@ -146,9 +300,142 @@ class Computer:
             self.page = await self.context.new_page()
         return self.page
 
+    # ---------- CDP screencast (real-time mirror + latest observation) ----------
+    async def start_screencast(self) -> bool:
+        async with self._screencast_lock:
+            if (self._screencast_running and self._screencast_cdp is not None
+                    and self._screencast_page is not None and not self._screencast_page.is_closed()):
+                return True
+            async with self.lock:
+                try:
+                    page = await self._ensure_locked()
+                    old = self._screencast_cdp
+                    if old is not None:
+                        try:
+                            await asyncio.wait_for(old.send("Page.stopScreencast"), timeout=1.0)
+                        except Exception:
+                            pass
+                        try:
+                            await asyncio.wait_for(old.detach(), timeout=1.0)
+                        except Exception:
+                            pass
+                    cdp = await self.context.new_cdp_session(page)
+                    self._screencast_cdp = cdp
+                    self._screencast_page = page
+
+                    def on_frame(params):
+                        self._on_screencast_frame(params)
+
+                    cdp.on("Page.screencastFrame", on_frame)
+                    await cdp.send("Page.enable")
+                    await cdp.send("Page.startScreencast", {
+                        "format": "jpeg", "quality": STREAM_QUALITY, "everyNthFrame": 1,
+                    })
+                    self._screencast_running = True
+                    self.screencast_started_at = time.time()
+                    self.screencast_error = ""
+                    return True
+                except Exception as exc:
+                    self._screencast_running = False
+                    self.screencast_error = (str(exc).splitlines()[0][:200] if str(exc) else exc.__class__.__name__)
+                    self._screencast_cdp = None
+                    self._screencast_page = None
+                    return False
+
+    async def stop_screencast(self):
+        async with self._screencast_lock:
+            cdp = self._screencast_cdp
+            self._screencast_cdp = None
+            self._screencast_page = None
+            self._screencast_running = False
+            if cdp is not None:
+                try:
+                    await asyncio.wait_for(cdp.send("Page.stopScreencast"), timeout=1.0)
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(cdp.detach(), timeout=1.0)
+                except Exception:
+                    pass
+
+    def _on_screencast_frame(self, params: dict):
+        try:
+            sid = params.get("sessionId")
+            cdp = self._screencast_cdp
+            if cdp is not None and sid is not None:
+                try:
+                    asyncio.get_running_loop().create_task(self._ack_screencast(cdp, sid))
+                except Exception:
+                    pass
+            raw = params.get("data") or ""
+            if not raw:
+                return
+            jpeg = base64.b64decode(raw)
+            if not jpeg:
+                return
+            ts = time.time()
+            try:
+                with Image.open(io.BytesIO(jpeg)) as im:
+                    size = im.size
+            except Exception:
+                size = self.latest_shot_size
+            self.latest_shot = jpeg
+            self.latest_shot_ts = ts
+            self.latest_shot_size = size
+            self.latest_shot_seq += 1
+            self.screencast_frames += 1
+            self._frame_event.set()
+            cb = self._frame_cb
+            if cb is not None:
+                try:
+                    cb(jpeg, ts, size)
+                except Exception:
+                    pass
+        except Exception as exc:
+            self.screencast_error = (str(exc).splitlines()[0][:200] if str(exc) else exc.__class__.__name__)
+
+    async def _ack_screencast(self, cdp, session_id):
+        try:
+            await cdp.send("Page.screencastFrameAck", {"sessionId": session_id})
+        except Exception:
+            pass
+
+    def latest_stream_frame(self) -> tuple[bytes | None, float, int, tuple[int, int] | None]:
+        return self.latest_shot, self.latest_shot_ts, self.latest_shot_seq, self.latest_shot_size
+
+    async def wait_stream_frame(self, after_seq: int, timeout: float = 0.35) -> tuple[bytes | None, float, int]:
+        """Wait briefly for a screencast frame newer than after_seq (latest-wins, never raises)."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            if self.latest_shot is not None and self.latest_shot_seq > after_seq:
+                return self.latest_shot, self.latest_shot_ts, self.latest_shot_seq
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return self.latest_shot, self.latest_shot_ts, self.latest_shot_seq
+            self._frame_event.clear()
+            if self.latest_shot is not None and self.latest_shot_seq > after_seq:
+                return self.latest_shot, self.latest_shot_ts, self.latest_shot_seq
+            try:
+                await asyncio.wait_for(self._frame_event.wait(), timeout=min(remaining, 0.12))
+            except asyncio.TimeoutError:
+                pass
+
+    # ---------- screenshots / observation ----------
     async def screenshot(self, quality: int = 72) -> bytes:
         async with self.lock:
             page = await self._ensure_locked()
+            # CDP captureScreenshot with optimizeForSpeed is much faster than Playwright's default.
+            try:
+                if self._obs_cdp is None:
+                    self._obs_cdp = await self.context.new_cdp_session(page)
+                res = await asyncio.wait_for(self._obs_cdp.send("Page.captureScreenshot", {
+                    "format": "jpeg", "quality": int(quality), "optimizeForSpeed": True, "fromSurface": True,
+                }), timeout=10)
+                raw = base64.b64decode((res or {}).get("data") or "")
+                if raw:
+                    return raw
+            except Exception:
+                self._obs_cdp = None
             data = await page.screenshot(type="jpeg", quality=quality, timeout=20000)
             return bytes(data)
 
@@ -160,19 +447,70 @@ class Computer:
     async def page_info(self) -> dict:
         async with self.lock:
             page = await self._ensure_locked()
+            try:
+                info = await asyncio.wait_for(page.evaluate("() => ({url: location.href, title: document.title || ''})"), timeout=2.5)
+                if isinstance(info, dict):
+                    return {"url": str(info.get("url") or page.url), "title": str(info.get("title") or "")}
+            except Exception:
+                pass
             url, title = page.url, ""
             try:
-                title = await asyncio.wait_for(page.title(), timeout=3)
+                title = await asyncio.wait_for(page.title(), timeout=2)
             except Exception:
                 pass
             return {"url": url, "title": title}
 
-    async def open_lab_home(self):
+    async def observe(self) -> dict:
+        """URL/title + compact interactive-element map + focus/scroll in one fast evaluate."""
         async with self.lock:
             page = await self._ensure_locked()
-            await page.goto(self.lab_home, wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(0.7)
-            return {"url": page.url, "title": "Skydive Lab — Local Computer"}
+            try:
+                snap = await asyncio.wait_for(page.evaluate(OBSERVE_JS), timeout=3.0)
+                if not isinstance(snap, dict):
+                    snap = {}
+            except Exception:
+                snap = {}
+            if not snap.get("url"):
+                snap["url"] = page.url
+            if "elements" not in snap:
+                snap["elements"] = []
+            return snap
+
+    async def dom_map(self) -> dict:
+        return await self.observe()
+
+    async def _settle(self, page, min_ms: int = 35, quiet_ms: int = 60, timeout_ms: int = 450) -> int | None:
+        params = {"minMs": min_ms, "quietMs": quiet_ms, "timeoutMs": timeout_ms}
+        try:
+            res = await page.evaluate(QUIET_JS, params)
+            if isinstance(res, dict):
+                self.last_settle_ms = safe_int(res.get("ms"))
+                self.last_settle_muts = safe_int(res.get("muts"))
+            else:
+                self.last_settle_ms = safe_int(res)
+                self.last_settle_muts = 0
+            return self.last_settle_ms
+        except Exception:
+            # Likely a navigation destroyed the execution context: wait for the new document to load.
+            self.last_settle_muts = 1
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=4000)
+            except Exception:
+                pass
+            try:
+                res = await page.evaluate(QUIET_JS, {
+                    "minMs": max(min_ms, 45), "quietMs": max(quiet_ms, 80), "timeoutMs": max(timeout_ms, 800),
+                })
+                if isinstance(res, dict):
+                    self.last_settle_ms = safe_int(res.get("ms"))
+                    self.last_settle_muts = max(1, safe_int(res.get("muts")))
+                else:
+                    self.last_settle_ms = safe_int(res)
+                    self.last_settle_muts = 1
+                return self.last_settle_ms
+            except Exception:
+                await asyncio.sleep(0.06)
+                return None
 
     async def prepare_home(self):
         """Reset the dedicated target browser to exactly one page: Skydive Lab home.
@@ -188,8 +526,15 @@ class Computer:
                     pass
             self.page = page
             await page.goto(self.lab_home, wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(0.7)
-            return {"url": page.url, "title": "Skydive Lab — Local Computer"}
+            await self._settle(page, min_ms=40, quiet_ms=65, timeout_ms=800)
+            try:
+                info = await page.evaluate("() => ({url: location.href, title: document.title || ''})")
+                return {"url": str(info.get("url") or page.url), "title": str(info.get("title") or "Skydive Lab — Local Computer")}
+            except Exception:
+                return {"url": page.url, "title": "Skydive Lab — Local Computer"}
+
+    async def open_lab_home(self):
+        return await self.prepare_home()
 
     async def assess_risk(self, action: dict) -> tuple[bool, str]:
         """Inspect the page around the target of an action to decide whether it is high-impact."""
@@ -275,79 +620,187 @@ class Computer:
             return f"wait {safe_int(action.get('ms'), 500)} ms"
         return f"{t} {str(action)[:60]}"
 
+    async def locate_selector(self, selector: str, text: str | None = None, exact: bool = False) -> dict | None:
+        """Resolve a CSS selector (and optional label text) to a real clickable center."""
+        async with self.lock:
+            try:
+                page = await self._ensure_locked()
+                return await asyncio.wait_for(page.evaluate(
+                    """({selector, text, exact}) => {
+                      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+                      let nodes = [];
+                      try { nodes = Array.from(document.querySelectorAll(selector)); } catch (e) { return null; }
+                      const want = text ? clean(text).toLowerCase() : '';
+                      const getLabel = (el) => clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || el.value || el.getAttribute('name') || el.id || '');
+                      let matches = [];
+                      for (const el of nodes) {
+                        if (!el || el.closest('[aria-hidden="true"]')) continue;
+                        const cs = getComputedStyle(el);
+                        if (!cs || cs.display === 'none' || cs.visibility === 'hidden') continue;
+                        const r = el.getBoundingClientRect();
+                        if (r.width < 2 || r.height < 2) continue;
+                        const label = getLabel(el);
+                        const low = label.toLowerCase();
+                        if (want && !(exact ? low === want : (low === want || low.includes(want)))) continue;
+                        matches.push({el, r, label});
+                      }
+                      if (!matches.length) return null;
+                      matches.sort((a, b) => (b.r.width * b.r.height) - (a.r.width * a.r.height));
+                      const {el, r, label} = matches[matches.length > 1 && want ? matches.length - 1 : 0];
+                      return {
+                        x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
+                        w: Math.round(r.width), h: Math.round(r.height),
+                        label: label.slice(0, 80), disabled: !!el.disabled,
+                      };
+                    }""",
+                    {"selector": selector, "text": text, "exact": exact},
+                ), timeout=3.0)
+            except Exception:
+                return None
+
+    async def evaluate_js(self, expression: str, arg=None):
+        async with self.lock:
+            page = await self._ensure_locked()
+            try:
+                if arg is None:
+                    return await asyncio.wait_for(page.evaluate(expression), timeout=3.0)
+                return await asyncio.wait_for(page.evaluate(expression, arg), timeout=3.0)
+            except Exception:
+                return None
+
+    async def wait_until_js(self, predicate: str, timeout_ms: int = 1500, interval_ms: int = 35) -> bool:
+        deadline = time.monotonic() + max(0.05, timeout_ms / 1000.0)
+        while True:
+            val = await self.evaluate_js(predicate)
+            if val:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(max(0.015, interval_ms / 1000.0))
+
     async def execute(self, action: dict, step: int = 0) -> str:
-        """Execute one action and return a short plain-English result for the model history."""
+        """Execute one action with condition-based DOM settling (no long fixed sleeps)."""
         atype = str(action.get("type") or "").lower()
+        t0 = time.perf_counter()
+        seq_at_start = self.latest_shot_seq
         async with self.lock:
             try:
                 page = await self._ensure_locked()
                 if atype == "click":
                     await page.mouse.click(safe_int(action.get("x")), safe_int(action.get("y")), button=str(action.get("button") or "left"))
-                    await asyncio.sleep(0.24)
-                    return f"Clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
-                if atype == "double_click":
+                    ms = await self._settle(page, 20, 45, 350)
+                    result = f"Clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                elif atype == "double_click":
                     await page.mouse.dblclick(safe_int(action.get("x")), safe_int(action.get("y")))
-                    await asyncio.sleep(0.28)
-                    return f"Double-clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
-                if atype == "right_click":
+                    ms = await self._settle(page, 20, 45, 350)
+                    result = f"Double-clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                elif atype == "right_click":
                     await page.mouse.click(safe_int(action.get("x")), safe_int(action.get("y")), button="right")
-                    await asyncio.sleep(0.22)
-                    return f"Right-clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
-                if atype == "move":
+                    ms = await self._settle(page, 20, 40, 300)
+                    result = f"Right-clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                elif atype == "move":
                     await page.mouse.move(safe_int(action.get("x")), safe_int(action.get("y")), steps=4)
-                    await asyncio.sleep(0.15)
-                    return f"Moved mouse to ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
-                if atype == "drag":
+                    ms = await self._settle(page, 15, 30, 160)
+                    result = f"Moved mouse to ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                elif atype == "drag":
                     x1, y1 = safe_int(action.get("x1")), safe_int(action.get("y1"))
                     x2, y2 = safe_int(action.get("x2")), safe_int(action.get("y2"))
                     await page.mouse.move(x1, y1)
                     await page.mouse.down()
                     await page.mouse.move(x2, y2, steps=16)
                     await page.mouse.up()
-                    await asyncio.sleep(0.25)
-                    return f"Dragged from ({x1}, {y1}) to ({x2}, {y2})."
-                if atype == "scroll":
+                    ms = await self._settle(page, 25, 50, 360)
+                    result = f"Dragged from ({x1}, {y1}) to ({x2}, {y2})."
+                elif atype == "scroll":
                     x, y = safe_int(action.get("x"), 600), safe_int(action.get("y"), 380)
                     dy = float(action.get("dy", 400))
                     await page.mouse.move(x, y)
                     await page.mouse.wheel(0, dy)
-                    await asyncio.sleep(0.28)
-                    return f"Scrolled {'down' if dy >= 0 else 'up'} {abs(int(dy))} px at ({x}, {y})."
-                if atype == "type":
+                    ms = await self._settle(page, 30, 55, 400)
+                    result = f"Scrolled {'down' if dy >= 0 else 'up'} {abs(int(dy))} px at ({x}, {y})."
+                elif atype == "type":
                     text = str(action.get("text") or "")
                     if text:
-                        await page.keyboard.type(text)
-                        await asyncio.sleep(0.15)
-                    return f'Typed "{text[:80]}".'
-                if atype == "key":
+                        if len(text) > 12:
+                            # One real CDP Input.insertText event (fires input handlers) instead of
+                            # hundreds of per-key round trips for long messages / checklists.
+                            await page.keyboard.insert_text(text)
+                        else:
+                            await page.keyboard.type(text)
+                    ms = await self._settle(page, 20, 40, 320)
+                    result = f'Typed "{text[:80]}".'
+                elif atype == "key":
                     key = normalize_key(action.get("key", ""))
                     await page.keyboard.press(key)
-                    await asyncio.sleep(0.2)
-                    return f"Pressed {key}."
-                if atype == "wait":
-                    ms = max(50, min(15000, safe_int(action.get("ms"), 600)))
-                    await asyncio.sleep(ms / 1000.0)
-                    return f"Waited {ms} ms."
-                if atype == "navigate":
+                    ms = await self._settle(page, 15, 35, 300)
+                    result = f"Pressed {key}."
+                elif atype == "wait":
+                    ms_wait = max(50, min(15000, safe_int(action.get("ms"), 600)))
+                    await asyncio.sleep(ms_wait / 1000.0)
+                    ms = ms_wait
+                    result = f"Waited {ms_wait} ms."
+                elif atype == "navigate":
                     url = normalize_url(action.get("url", ""))
                     if not url:
                         return "Error: navigate requires an http(s) URL."
                     try:
                         await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                        await asyncio.sleep(0.85)
-                        return f"Opened {page.url}."
+                        ms = await self._settle(page, 40, 70, 900)
+                        result = f"Opened {page.url}."
                     except Exception as exc:
-                        await asyncio.sleep(0.4)
-                        return f"Navigation problem for {url}: {str(exc).splitlines()[0][:160]}"
-                if atype == "go_back":
-                    await page.go_back(wait_until="domcontentloaded", timeout=15000)
-                    await asyncio.sleep(0.55)
-                    return f"Went back to {page.url}."
-                if atype == "reload":
-                    await page.reload(wait_until="domcontentloaded", timeout=20000)
-                    await asyncio.sleep(0.55)
-                    return f"Reloaded {page.url}."
-                return f"Error: unknown action type '{atype}'."
+                        ms = await self._settle(page, 30, 55, 400)
+                        result = f"Navigation problem for {url}: {str(exc).splitlines()[0][:160]}"
+                elif atype == "go_back":
+                    before_url = page.url
+                    try:
+                        await page.evaluate("() => { setTimeout(() => history.back(), 0); }")
+                    except Exception:
+                        try:
+                            await page.go_back(wait_until="commit", timeout=2500)
+                        except Exception:
+                            pass
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline and page.url == before_url:
+                        await asyncio.sleep(0.03)
+                    ms = await self._settle(page, 40, 65, 850)
+                    if page.url != before_url:
+                        result = f"Went back to {page.url}."
+                    else:
+                        result = f"Stayed on {page.url} (no previous page)."
+                elif atype == "reload":
+                    try:
+                        await page.evaluate("() => { window.__sd_reload_marker = 1; setTimeout(() => location.reload(), 0); }")
+                    except Exception:
+                        pass
+                    deadline = time.monotonic() + 2.5
+                    await asyncio.sleep(0.05)
+                    while time.monotonic() < deadline:
+                        try:
+                            marker = await page.evaluate("() => window.__sd_reload_marker || 0")
+                        except Exception:
+                            marker = 0  # navigation destroyed the context: reload committed
+                        if not marker:
+                            break
+                        await asyncio.sleep(0.03)
+                    ms = await self._settle(page, 40, 65, 850)
+                    result = f"Reloaded {page.url}."
+                else:
+                    return f"Error: unknown action type '{atype}'."
+                # If the action mutated the page, make sure the next observation frame is not stale.
+                try:
+                    if atype != "wait" and self.last_settle_muts > 0:
+                        seq_before = seq_at_start
+                        if self.latest_shot_seq <= seq_before and self._screencast_running:
+                            await self.wait_stream_frame(seq_before, timeout=0.09)
+                except Exception:
+                    pass
+                dur = int((time.perf_counter() - t0) * 1000)
+                self.action_timings.append({"type": atype, "ms": dur, "settle_ms": ms if ms is not None else -1, "muts": self.last_settle_muts})
+                if len(self.action_timings) > 60:
+                    self.action_timings = self.action_timings[-60:]
+                return result
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 msg = str(exc).splitlines()[0][:180] if str(exc) else exc.__class__.__name__
                 return f"Error executing {atype}: {msg}"
