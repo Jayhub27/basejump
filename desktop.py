@@ -131,6 +131,13 @@ APPS: list[dict] = [
         "desktop_id": "obsidian_obsidian.desktop",
     },
     {
+        "key": "disk-usage-analyzer", "name": "Disk Usage Analyzer",
+        "aliases": ["disk usage analyzer", "disk analyzer", "disk usage", "baobab", "storage analyzer"],
+        "class_hints": ["baobab"],
+        "command": ["baobab"],
+        "desktop_id": "org.gnome.baobab.desktop",
+    },
+    {
         "key": "app-center", "name": "App Center",
         "aliases": ["app center", "appcenter", "app store", "software center", "software store",
                     "ubuntu software", "snap store"],
