@@ -1,4 +1,6 @@
-# Skydive Linux
+# Basejump
+
+> Formerly titled Skydive Linux.
 
 A **working, realtime-feeling computer-use agent for Linux**, built in the spirit of OpenAI's Skydive demo: a blue orb listens to you, a vision model sees a real browser window, and it actually moves the mouse, presses keys and types to get the task done.
 
