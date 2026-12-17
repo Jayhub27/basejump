@@ -252,7 +252,7 @@ class Computer:
 
     @staticmethod
     def _is_ui_page(page) -> bool:
-        """The Skydive console (served at / or /index.html) must never be mistaken for the target page.
+        """The Basejump console (served at / or /index.html) must never be mistaken for the target page.
         Lab apps share the same origin under /lab/, so they must remain valid targets."""
         try:
             u = urlparse(page.url or "")
@@ -531,7 +531,7 @@ class Computer:
                 return None
 
     async def prepare_home(self):
-        """Reset the dedicated target browser to exactly one page: Skydive Lab home.
+        """Reset the dedicated target browser to exactly one page: Basejump Lab home.
         Closes any restored/leftover tabs so the agent never acts on an unexpected tab."""
         async with self.lock:
             page = await self._ensure_locked()
@@ -547,9 +547,9 @@ class Computer:
             await self._settle(page, min_ms=40, quiet_ms=65, timeout_ms=800)
             try:
                 info = await page.evaluate("() => ({url: location.href, title: document.title || ''})")
-                return {"url": str(info.get("url") or page.url), "title": str(info.get("title") or "Skydive Lab — Local Computer")}
+                return {"url": str(info.get("url") or page.url), "title": str(info.get("title") or "Basejump Lab — Local Computer")}
             except Exception:
-                return {"url": page.url, "title": "Skydive Lab — Local Computer"}
+                return {"url": page.url, "title": "Basejump Lab — Local Computer"}
 
     async def open_lab_home(self):
         return await self.prepare_home()

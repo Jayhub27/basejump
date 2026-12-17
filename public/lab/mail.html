@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Skydive Mail — Local Inbox</title>
+<title>Basejump Mail — Local Inbox</title>
 <style>
   @font-face { font-family: Inter; src: url('/static/fonts/Inter.ttf') format('truetype'); font-weight: 100 900; }
   * { box-sizing: border-box; }
@@ -73,10 +73,10 @@
 <div class="app">
   <header class="top">
     <div class="mail-logo">M</div>
-    <span class="title">Skydive Mail</span>
+    <span class="title">Basejump Mail</span>
     <span class="pill">Local only — nothing leaves this computer</span>
     <span class="spacer"></span>
-    <a href="/lab/">← Skydive Lab</a>
+    <a href="/lab/">← Basejump Lab</a>
   </header>
   <div class="body">
     <aside class="side">
@@ -98,9 +98,9 @@
         <input id="to" type="text" placeholder="Recipients" autocomplete="off" spellcheck="false" />
         <div class="contacts">
           <span class="label">Contacts:</span>
-          <button type="button" class="contact" data-name="Andrew Hanly" data-email="andrew.hanly@skydive.local">Andrew Hanly <small>andrew.hanly@skydive.local</small></button>
-          <button type="button" class="contact" data-name="Andrew Kim" data-email="andrew.kim@skydive.local">Andrew Kim <small>andrew.kim@skydive.local</small></button>
-          <button type="button" class="contact" data-name="Andrew Miller" data-email="andrew.miller@skydive.local">Andrew Miller <small>andrew.miller@skydive.local</small></button>
+          <button type="button" class="contact" data-name="Andrew Hanly" data-email="andrew.hanly@basejump.local">Andrew Hanly <small>andrew.hanly@basejump.local</small></button>
+          <button type="button" class="contact" data-name="Andrew Kim" data-email="andrew.kim@basejump.local">Andrew Kim <small>andrew.kim@basejump.local</small></button>
+          <button type="button" class="contact" data-name="Andrew Miller" data-email="andrew.miller@basejump.local">Andrew Miller <small>andrew.miller@basejump.local</small></button>
         </div>
       </div>
       <div class="field">
@@ -127,7 +127,7 @@
 <script>
 (() => {
   const INBOX = [{
-    from: 'Skydive Lab', email: 'lab@skydive.local', subject: 'Welcome to Skydive Mail',
+    from: 'Basejump Lab', email: 'lab@basejump.local', subject: 'Welcome to Basejump Mail',
     body: 'This inbox is a local playground. Mail you send here stays in the Outbox on this computer — nothing leaves this machine.',
     time: '9:00 AM'
   }];

@@ -1,4 +1,4 @@
-"""Vision planner for Skydive Linux.
+"""Vision planner for Basejump.
 
 Hot path: direct streaming multimodal call to OpenCode Go's OpenAI-compatible chat
 completions endpoint (keeps one keep-alive httpx client, parses the first complete JSON
@@ -48,7 +48,7 @@ def build_prompt(goal: str, url: str, title: str, width: int, height: int,
     hist = "\n".join(f"- {h}" for h in history[-12:]) if history else "(none yet)"
     dom_block = dom_text or "(not available — rely on the screenshot)"
     tabs_block = tabs_text or "(one active tab)"
-    return f"""You are Skydive, a real computer-use agent controlling a real Brave browser window on Linux.
+    return f"""You are Basejump, a real computer-use agent controlling a real Brave browser window on Linux.
 You can SEE the attached screenshot of the current page. Image size: {width} x {height} pixels.
 All click/drag/scroll coordinates MUST be pixel coordinates in THIS screenshot (origin top-left).
 
@@ -277,7 +277,7 @@ def build_direct_prompt(goal: str, url: str, title: str, width: int, height: int
     if lab_base:
         lab_line = (f"LAB APPS (use when asked): 2048 {lab_base}/lab/2048.html · "
                     f"Mail {lab_base}/lab/mail.html · Notes {lab_base}/lab/notes.html\n")
-    return f"""You are Skydive, a real browser computer-use agent controlling a real Brave window on Linux.
+    return f"""You are Basejump, a real browser computer-use agent controlling a real Brave window on Linux.
 You can SEE the attached screenshot of the current page. Image size: {width} x {height} pixels.
 All click/drag/scroll coordinates MUST be pixel coordinates in THIS screenshot (origin top-left).
 
@@ -558,7 +558,7 @@ class Brain:
         if use_session and self._session_id:
             cmd += ["--session", self._session_id]
         else:
-            cmd += ["--title", "Skydive Linux task"]
+            cmd += ["--title", "Basejump task"]
         cmd += ["--file", shot_path, prompt]
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=str(self.cwd), env=env,

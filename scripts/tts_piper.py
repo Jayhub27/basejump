@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Piper TTS helper used by the Skydive Local backend (no network)."""
+"""Local Piper TTS helper used by the Basejump Local backend (no network)."""
 import sys
 import wave
 from piper import PiperVoice

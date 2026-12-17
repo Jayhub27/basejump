@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Launch the dedicated "Skydive Computer" Brave window with a local CDP endpoint on 127.0.0.1:9223.
+# Launch the dedicated "Basejump Computer" Brave window with a local CDP endpoint on 127.0.0.1:9223.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p logs
 
 CDP_PORT="${SKYDIVE_CDP_PORT:-9223}"
 if curl -sf --max-time 1 "http://127.0.0.1:${CDP_PORT}/json/version" >/dev/null 2>&1; then
-  echo "Skydive Computer is already running on 127.0.0.1:${CDP_PORT}"
+  echo "Basejump Computer is already running on 127.0.0.1:${CDP_PORT}"
   exit 0
 fi
 
@@ -41,10 +41,10 @@ setsid env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" DBUS_SESSION_BUS_ADDRESS="$DBUS_SE
 
 for _ in $(seq 1 50); do
   if curl -sf --max-time 1 "http://127.0.0.1:${CDP_PORT}/json/version" >/dev/null 2>&1; then
-    echo "Skydive Computer started (Brave CDP on 127.0.0.1:${CDP_PORT})."
+    echo "Basejump Computer started (Brave CDP on 127.0.0.1:${CDP_PORT})."
     exit 0
   fi
   sleep 0.3
 done
-echo "ERROR: Skydive Computer did not expose CDP on 127.0.0.1:${CDP_PORT}. See logs/brave.log" >&2
+echo "ERROR: Basejump Computer did not expose CDP on 127.0.0.1:${CDP_PORT}. See logs/brave.log" >&2
 exit 1

@@ -19,7 +19,7 @@ This is not the scripted desktop simulation from `~/Documents/skydive`. It is a 
 
 ## Video tutorial
 
-A ~1m36s narrated video tutorial with real footage is in [`docs/tutorial/skydive-linux-tutorial.mp4`](docs/tutorial/skydive-linux-tutorial.mp4), with the full script/timeline in [`docs/tutorial/tutorial-script.md`](docs/tutorial/tutorial-script.md). It was recorded before the realtime upgrades below; the interaction model is the same, now faster.
+A ~1m36s narrated video tutorial with real footage is in [`docs/tutorial/skydive-linux-tutorial.mp4`](docs/tutorial/skydive-linux-tutorial.mp4), with the full script/timeline in [`docs/tutorial/tutorial-script.md`](docs/tutorial/tutorial-script.md). It was recorded under the earlier Skydive Linux title, before the realtime upgrades below; the interaction model is the same, now faster.
 
 ## Launch
 
@@ -29,11 +29,11 @@ cd ~/Documents/skydive-linux
 ```
 
 What `start.sh` does:
-1. Starts the **Skydive Computer** Brave window if it is not already running, with a dedicated profile and CDP on `127.0.0.1:9223`. This is a separate window from your normal browsing profile.
-2. Starts the Skydive server on **http://127.0.0.1:4180** (detached, logs in `logs/server.log`).
-3. Opens the Skydive console in your normal browser (skip with `SKYDIVE_NO_OPEN=1`). If it does not open automatically, visit http://127.0.0.1:4180.
+1. Starts the **Basejump Computer** Brave window if it is not already running, with a dedicated profile and CDP on `127.0.0.1:9223`. This is a separate window from your normal browsing profile.
+2. Starts the Basejump server on **http://127.0.0.1:4180** (detached, logs in `logs/server.log`).
+3. Opens the Basejump console in your normal browser (skip with `SKYDIVE_NO_OPEN=1`). If it does not open automatically, visit http://127.0.0.1:4180.
 
-`./stop.sh` stops the server and the dedicated Brave window. On startup the backend resets Skydive Computer to exactly one tab on the Lab home page and attaches the screencast.
+`./stop.sh` stops the server and the dedicated Brave window. On startup the backend resets Basejump Computer to exactly one tab on the Lab home page and attaches the screencast.
 
 ### Host requirements
 
@@ -61,7 +61,7 @@ curl -s http://127.0.0.1:4180/api/stream-stats | python3 -m json.tool
 - **Speaking replies**: final summaries are read through the resident local Piper voice. You can start talking while a reply is playing — sustained speech cancels playback and starts listening for your next command (barge-in). Turn off for silence.
 - **Or type** a goal into the bottom bar and press Enter.
 - **Or click a suggestion** below the mirror: 2048 moves, local Mail draft + send, Notes checklist, or a Wikipedia lookup.
-- The **Live computer** card shows the real Brave window Skydive controls with the current URL/title below; a ripple marks the last click location. **↺ Lab home** resets the target browser to the Skydive Lab start page.
+- The **Live computer** card shows the real Brave window Basejump controls with the current URL/title below; a ripple marks the last click location. **↺ Lab home** resets the target browser to the Basejump Lab start page.
 - **Activity** shows thoughts with transport/timing chips (`0.84s · direct stream`, `fast path`), actions, results and the final answer, plus step count and live status.
 - **Ask before risky actions** (default on): before clicking short labels like `Send`, `Pay`, `Delete`, `Confirm`, `Submit`, `Place order`, etc. (or pressing Enter in a form that submits one), the task pauses. An amber bar appears with **Cancel** / **Approve**; if you have used voice, listening auto-arms while the bar is shown so you can simply say “approve” or “cancel”. Cancel stops the task before that click and leaves the page as-is.
 - **■ Stop** immediately stops the current task, cancels the direct stream or kills the CLI child, cancels in-flight tool work, and returns the console to Ready in a few milliseconds. Works while the model call, approval wait or action is in progress.
@@ -72,7 +72,7 @@ Voice/typed commands can also answer an approval prompt: while waiting, `approve
 
 Basejump now controls **two kinds of targets**, and the target chip above the mirror shows which one is active:
 
-- **Browser mode** (`Skydive Computer · real Brave window`): the dedicated Brave browser controlled over CDP. It can open any http/https URL, search the web, click/type/scroll in real web apps, and — for pure “open browser / open Brave” goals — raises the real Brave window and switches back to browser mode.
+- **Browser mode** (`Basejump Computer · real Brave window`): the dedicated Brave browser controlled over CDP. It can open any http/https URL, search the web, click/type/scroll in real web apps, and — for pure “open browser / open Brave” goals — raises the real Brave window and switches back to browser mode.
 - **Native app mode** (`Native app · X11 desktop window`): real native Linux app windows launched on XWayland, with screenshots captured directly from the window and real XTest mouse/keyboard input.
 
 Try typing or saying:
@@ -126,7 +126,7 @@ The dedicated Brave starts on `http://127.0.0.1:4180/lab/`. These are local web 
 
 ```mermaid
 flowchart TB
-  subgraph UI["Skydive console · 127.0.0.1:4180"]
+  subgraph UI["Basejump console · 127.0.0.1:4180"]
     orb["Blue orb / mic button · AudioWorklet 16 kHz PCM VAD"]
     input["Text input + suggestions"]
     mirror["Live mirror<br/>single-flight frame fetch"]
@@ -140,7 +140,7 @@ flowchart TB
     agentLoop["agent.py RealTime loop"]
     voice["Local voice: WAV direct · confidence gate<br/>resident Piper worker + LRU cache"]
   end
-  subgraph Browser["Skydive Computer · dedicated Brave"]
+  subgraph Browser["Basejump Computer · dedicated Brave"]
     cdp["CDP 127.0.0.1:9223"]
     screencast["Page.startScreencast q65<br/>damage-driven native frames"]
     dom["DOM map + quiescence observer"]
@@ -239,7 +239,7 @@ curl -s -X POST http://127.0.0.1:4180/api/command -H 'content-type: application/
 ```
 
 Additional verifications:
-- **Mail macro + approval**: `...compose an email to Andrew Hanly with the subject 'Skydive' and a short one-sentence message: 'I can hear you now — can you hear me?' Then click Send.` → `waiting_approval` on `click "Send"`; Approve; done; `/api/mail/sent` contains the real message. A second run denied via `/api/approval {approve:false}` returned idle in 6 ms, logged `Stopped before click "Send" — waiting for your approval.`, and left the sent count unchanged.
+- **Mail macro + approval**: `...compose an email to Andrew Hanly with the subject 'Basejump' and a short one-sentence message: 'I can hear you now — can you hear me?' Then click Send.` → `waiting_approval` on `click "Send"`; Approve; done; `/api/mail/sent` contains the real message. A second run denied via `/api/approval {approve:false}` returned idle in 6 ms, logged `Stopped before click "Send" — waiting for your approval.`, and left the sent count unchanged.
 - **2048 macro verification**: live DOM reads returned `score=4` after both 3 and 4 recorded moves in separate runs, and the summary reports actual visible facts (including board move count), not an invented score.
 - **Notes via direct stream**: from Lab home the vision planner clicked the Notes card, created a new note, typed `Realtime check` / `Streaming vision, local voice, instant stop.` with real inputs, clicked Save Note, and verified the saved state.
 - **Stop during a live task**: submitted a Wikipedia research goal, waited 180 ms, `POST /api/stop` → HTTP response in 2 ms, state idle in 3 ms; logs ended with `Stopped.` and no `opencode run` process remained.
@@ -263,10 +263,12 @@ Per task, `agent.py` runs:
 
 ### Configuration
 
+> Env var names and the Brave profile directory keep legacy `skydive` identifiers for compatibility; everything user-facing is branded Basejump.
+
 | Env var | Default | Meaning |
 | --- | --- | --- |
-| `PORT` | `4180` | Skydive server/UI port. |
-| `SKYDIVE_CDP_URL` | `http://127.0.0.1:9223` | CDP endpoint of the real browser Skydive controls. |
+| `PORT` | `4180` | Basejump server/UI port. |
+| `SKYDIVE_CDP_URL` | `http://127.0.0.1:9223` | CDP endpoint of the real browser Basejump controls. |
 | `SKYDIVE_MODEL` | `opencode-go/gpt-6-luna` | Model passed to the CLI fallback and base for the direct model name. |
 | `SKYDIVE_DIRECT_MODEL` | derived from `SKYDIVE_MODEL` (strip `opencode-go/`) | Model name for direct OpenCode Go chat completions. |
 | `SKYDIVE_DIRECT_PLANNER` | `1` | `0`/`false` disables direct transport and uses CLI only. |
@@ -280,7 +282,7 @@ Per task, `agent.py` runs:
 | `SKYDIVE_MAX_STEPS` | `20` | Planner decision limit per task. |
 | `SKYDIVE_BRAIN_TIMEOUT` | `65` | Seconds per CLI fallback decision before error. |
 | `SKYDIVE_NO_OPEN` | unset | Set `1` so `start.sh` does not open the console in a browser. |
-| `BRAVE_BIN` | `/snap/bin/brave` | Browser binary for the Skydive Computer window. |
+| `BRAVE_BIN` | `/snap/bin/brave` | Browser binary for the Basejump Computer window. |
 | `FFMPEG`, `CRISPASR_BIN`, `COHERE_MODEL`, `PIPER_PY`, `PIPER_MODEL` | paths already on this machine | Overrides for local voice components. |
 
 Native desktop mode auto-detects `/run/user/$UID/.mutter-Xwaylandauth.*` and `DISPLAY=:0` when the server was started without session env. It launches apps with X11 backend environment overrides (`GDK_BACKEND=x11`, etc.) regardless of the server's own environment.
@@ -308,7 +310,7 @@ Native desktop mode auto-detects `/run/user/$UID/.mutter-Xwaylandauth.*` and `DI
 ```text
 ~/Documents/skydive-linux
 ├── start.sh                  # launch dedicated Brave + server, open console
-├── stop.sh                   # stop server + Skydive Computer Brave
+├── stop.sh                   # stop server + Basejump Computer Brave
 ├── server.py                 # FastAPI: UI, lab apps, SSE, screencast watchdog, WAV-direct STT, resident TTS worker, local mail
 ├── agent.py                  # realtime orchestrator: screencast frames, fast reflex pass, approvals, logging, instant Stop
 ├── brain.py                  # direct streaming GPT-6 Luna via OpenCode Go + DOM-map prompt; persistent CLI fallback
@@ -316,14 +318,14 @@ Native desktop mode auto-detects `/run/user/$UID/.mutter-Xwaylandauth.*` and `DI
 ├── desktop.py                # native X11/XWayland app launcher, window capture (XGetImage), XTest input, app/window matching
 ├── fastpath.py               # local reflex router + 2048/Mail Lab macros with verification and fallback
 ├── public/
-│   ├── index.html            # Skydive console layout
+│   ├── index.html            # Basejump console layout
 │   ├── static/style.css      # dark glass UI + action ripple/latency chips
 │   ├── static/app.js         # SSE state/mirror coalescing, commands, approvals, AudioWorklet VAD/PTT/barge-in, TTS
 │   ├── static/pcm-worklet.js # AudioWorklet 16 kHz mono Int16 20 ms chunks + RMS
 │   ├── static/fonts/Inter.ttf + LICENSE-Inter.txt
 │   └── lab/                  # real local target apps: index.html, 2048.html, mail.html, notes.html
 ├── scripts/
-│   ├── ensure_brave.sh       # launches Skydive Computer with CDP 9223 + persistent profile
+│   ├── ensure_brave.sh       # launches Basejump Computer with CDP 9223 + persistent profile
 │   ├── tts_piper.py          # legacy one-shot Piper helper (fallback)
 │   └── tts_worker.py         # resident Piper JSON-lines worker
 ├── research/                 # 10 R&D reports (agent-01.md … agent-10.md) + README index

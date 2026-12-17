@@ -1,4 +1,4 @@
-// Captures mono PCM in 20 ms chunks at the AudioContext sample rate (16 kHz in Skydive Linux).
+// Captures mono PCM in 20 ms chunks at the AudioContext sample rate (16 kHz in Basejump).
 // Posts transferable Int16 chunks + RMS so the main thread can run low-latency VAD and build a WAV.
 class PcmCapture extends AudioWorkletProcessor {
   constructor() {

@@ -1,4 +1,4 @@
-"""Skydive Linux orchestrator: runs observe -> think -> act loops on the real browser,
+"""Basejump orchestrator: runs observe -> think -> act loops on the real browser,
 streams frames/state/logs to the UI over SSE, and pauses for approval before high-impact actions.
 
 Realtime design:
@@ -250,11 +250,11 @@ class Agent:
             await self.computer.start_screencast()
         except Exception as exc:
             msg = str(exc).splitlines()[0][:120] if str(exc) else exc.__class__.__name__
-            self.log("warn", f"Waiting for the Skydive Computer browser ({msg}). Is the Brave window running on port 9223?")
+            self.log("warn", f"Waiting for the Basejump Computer browser ({msg}). Is the Brave window running on port 9223?")
         asyncio.create_task(self._startup_frame())
 
     async def _startup_frame(self):
-        # Runs after uvicorn is accepting connections. Start every Skydive session on the local Lab
+        # Runs after uvicorn is accepting connections. Start every Basejump session on the local Lab
         # home so the agent always begins from a known page, and refresh the mirror.
         await asyncio.sleep(1.2)
         for _ in range(20):
@@ -513,7 +513,7 @@ class Agent:
         self._approval_future = f
         pending = {
             "id": uuid.uuid4().hex[:8],
-            "text": f"Allow Skydive to {label}?",
+            "text": f"Allow Basejump to {label}?",
             "detail": "Ask before high-impact actions is on. Approve to run this action, or Cancel to stop.",
             "label": label,
         }
@@ -538,7 +538,7 @@ class Agent:
         if not text:
             return False, "Tell me what to do on the computer."
         if self.running:
-            return False, "Skydive is busy. Press Stop first, then try again."
+            return False, "Basejump is busy. Press Stop first, then try again."
         self.cancel_requested = False
         self._finished = False
         self.running = True
@@ -884,7 +884,7 @@ class Agent:
 
     async def reset_computer(self) -> tuple[bool, str]:
         if self.running:
-            return False, "Skydive is busy. Press Stop first."
+            return False, "Basejump is busy. Press Stop first."
         try:
             if self.mode == "desktop":
                 self.mode = "browser"
@@ -897,7 +897,7 @@ class Agent:
             info = await self.computer.prepare_home()
             self.set_state(page={"url": info.get("url", ""), "title": info.get("title", "")})
             await self._refresh_tabs()
-            self.log("system", "Opened the Skydive Lab home page.")
+            self.log("system", "Opened the Basejump Lab home page.")
             try:
                 if not self.computer._screencast_running:
                     await self.computer.start_screencast()
@@ -915,4 +915,4 @@ class Agent:
                 pass
             return True, "Lab opened"
         except Exception as exc:
-            return False, f"Could not reach Skydive Computer: {str(exc).splitlines()[0][:140]}"
+            return False, f"Could not reach Basejump Computer: {str(exc).splitlines()[0][:140]}"

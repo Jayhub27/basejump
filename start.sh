@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch Skydive Linux: local server (127.0.0.1:4180) + real dedicated Brave window (CDP 127.0.0.1:9223).
+# Launch Basejump: local server (127.0.0.1:4180) + real dedicated Brave window (CDP 127.0.0.1:9223).
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.bun/bin:$PATH"
@@ -7,7 +7,7 @@ export PORT="${PORT:-4180}"
 mkdir -p data logs
 
 if curl -sf --max-time 1 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
-  echo "Skydive Linux is already running at http://127.0.0.1:${PORT}"
+  echo "Basejump is already running at http://127.0.0.1:${PORT}"
 else
   ./scripts/ensure_brave.sh
   setsid env PATH="$PATH" PORT="$PORT" python3 server.py > logs/server.log 2>&1 < /dev/null &
@@ -18,14 +18,14 @@ else
     sleep 0.25
   done
   if [ "$ready" != "1" ]; then
-    echo "ERROR: Skydive server did not become ready. See logs/server.log" >&2
+    echo "ERROR: Basejump server did not become ready. See logs/server.log" >&2
     tail -20 logs/server.log >&2 || true
     exit 1
   fi
-  echo "Skydive Linux running at http://127.0.0.1:${PORT}"
+  echo "Basejump running at http://127.0.0.1:${PORT}"
 fi
 
-# Open the Skydive console in the user's normal browser (skip with SKYDIVE_NO_OPEN=1).
+# Open the Basejump console in the user's normal browser (skip with SKYDIVE_NO_OPEN=1).
 if [ -z "${SKYDIVE_NO_OPEN:-}" ]; then
   UID_NUM="$(id -u)"
   RT_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"

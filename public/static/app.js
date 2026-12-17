@@ -1,4 +1,4 @@
-// Skydive Linux UI: SSE live state + real browser mirror + commands + voice loop + TTS.
+// Basejump UI: SSE live state + real browser mirror + commands + voice loop + TTS.
 (() => {
   const $ = (id) => document.getElementById(id);
   const ICONS = { user: 'You', thought: '✦', action: '➤', result: '✓', done: '★', error: '!', warn: '!', approval: '◈', system: '●' };
@@ -137,12 +137,12 @@
     }
     const page = appState.page || {};
     const targetChip = $('target-chip');
-    if (targetChip) targetChip.textContent = appState.mode === 'desktop' ? 'Native app · X11 desktop window' : 'Skydive Computer · real Brave window';
+    if (targetChip) targetChip.textContent = appState.mode === 'desktop' ? 'Native app · X11 desktop window' : 'Basejump Computer · real Brave window';
     renderTabs();
     if ($('mirror-url')) $('mirror-url').textContent = page.url || 'connecting…';
-    if ($('page-title')) $('page-title').textContent = page.title || 'Skydive Computer';
+    if ($('page-title')) $('page-title').textContent = page.title || 'Basejump Computer';
     if ($('page-url')) $('page-url').textContent = page.url || 'http://127.0.0.1:4180/lab/';
-    document.title = page.title ? `Skydive — ${page.title}` : 'Skydive — Computer Use for Linux';
+    document.title = page.title ? `Basejump — ${page.title}` : 'Basejump — Computer Use for Linux';
 
     if (st === 'acting' && appState.action) showActionMarker(appState.action);
     renderApproval();
@@ -388,12 +388,12 @@
       const r = await fetch('/api/command', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: clean, source }) });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || data.ok === false) {
-        toast(data.message || 'Skydive could not start that.', r.status === 409 ? 'warn' : 'error', 4200);
+        toast(data.message || 'Basejump could not start that.', r.status === 409 ? 'warn' : 'error', 4200);
         return { ok: false, ...data };
       }
       return { ok: true, ...data };
     } catch (err) {
-      toast(`Cannot reach the Skydive backend: ${err.message || err}`, 'error', 4600);
+      toast(`Cannot reach the Basejump backend: ${err.message || err}`, 'error', 4600);
       return { ok: false };
     }
   }
@@ -416,7 +416,7 @@
       try {
         const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approval_enabled: val }) });
         if (!r.ok) throw new Error('failed');
-        toast(val ? 'Skydive will ask before risky clicks like Send.' : 'Risky clicks will run without asking.', 'info', 2400);
+        toast(val ? 'Basejump will ask before risky clicks like Send.' : 'Risky clicks will run without asking.', 'info', 2400);
       } catch { e.target.checked = !val; toast('Could not save that setting.', 'error'); }
     });
     $('tts-toggle').addEventListener('change', async (e) => {
@@ -437,7 +437,7 @@
         const r = await fetch('/api/reset', { method: 'POST' });
         const data = await r.json().catch(() => ({}));
         if (!r.ok || data.ok === false) throw new Error(data.message || `HTTP ${r.status}`);
-        showSubtitle('Opened Skydive Lab home.', 2400);
+        showSubtitle('Opened Basejump Lab home.', 2400);
       } catch (err) { toast(err.message || 'Could not reset the browser.', 'error'); }
       finally { btn.disabled = false; }
     });

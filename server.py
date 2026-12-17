@@ -1,4 +1,4 @@
-"""Skydive Linux — FastAPI server: UI, lab apps, SSE stream, local speech, local TTS, local mail store."""
+"""Basejump — FastAPI server: UI, lab apps, SSE stream, local speech, local TTS, local mail store."""
 from __future__ import annotations
 
 import asyncio
@@ -359,9 +359,19 @@ async def lifespan(app: FastAPI):
         await tts_worker._kill()
 
 
-app = FastAPI(title="Skydive Linux", lifespan=lifespan)
+app = FastAPI(title="Basejump", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(PUBLIC / "static")), name="static")
 app.mount("/lab", StaticFiles(directory=str(PUBLIC / "lab"), html=True), name="lab")
+
+
+@app.middleware("http")
+async def no_cache_ui_assets(request: Request, call_next):
+    """Keep the local console, lab apps and static assets fresh after edits/restarts."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/lab") or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def sse(event: dict) -> str:
@@ -460,7 +470,7 @@ async def post_command(request: Request):
         if re.search(r"\b(stop|abort|halt)\b", low):
             await agent.stop()
             return JSONResponse({"ok": True, "result": "stopped", "message": "Stopped."})
-        return JSONResponse({"ok": False, "message": "Skydive is waiting for approval. Click Approve or Cancel, or say “approve” / “cancel”."}, status_code=409)
+        return JSONResponse({"ok": False, "message": "Basejump is waiting for approval. Click Approve or Cancel, or say “approve” / “cancel”."}, status_code=409)
     if re.match(r"^(stop|cancel|abort|halt)( now| please)?[.!]*$", low):
         await agent.stop()
         return JSONResponse({"ok": True, "result": "stopped", "message": "Stopped."})

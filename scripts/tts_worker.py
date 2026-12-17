@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resident local Piper TTS worker for Skydive Linux.
+"""Resident local Piper TTS worker for Basejump.
 
 Loads the voice model once, then synthesizes newline-delimited JSON requests
 from stdin. Each response is one JSON line containing base64 WAV audio.

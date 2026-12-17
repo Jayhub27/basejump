@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Skydive Notes — Local Notebook</title>
+<title>Basejump Notes — Local Notebook</title>
 <style>
   @font-face { font-family: Inter; src: url('/static/fonts/Inter.ttf') format('truetype'); font-weight: 100 900; }
   * { box-sizing: border-box; }
@@ -36,8 +36,8 @@
 <body>
 <div class="app">
   <header class="top">
-    <div class="logo">N</div><span class="title">Skydive Notes</span>
-    <span class="spacer"></span><a href="/lab/">← Skydive Lab</a>
+    <div class="logo">N</div><span class="title">Basejump Notes</span>
+    <span class="spacer"></span><a href="/lab/">← Basejump Lab</a>
   </header>
   <div class="body">
     <aside class="side">
@@ -53,12 +53,12 @@
 </div>
 <script>
 (() => {
-  const KEY = 'skydive-notes-v1';
+  const KEY = 'basejump-notes-v1';
   const titleEl = document.getElementById('note-title');
   const bodyEl = document.getElementById('note-body');
   const listEl = document.getElementById('note-list');
   const statusEl = document.getElementById('save-status');
-  const seed = [{ id: 'welcome', title: 'Welcome to Skydive Notes', body: 'This is a simple local notebook. Write a title and some text, then click Save Note to keep it in this browser.', updated: Date.now() - 60000 }];
+  const seed = [{ id: 'welcome', title: 'Welcome to Basejump Notes', body: 'This is a simple local notebook. Write a title and some text, then click Save Note to keep it in this browser.', updated: Date.now() - 60000 }];
   let notes = load(), currentId = notes[0].id;
 
   function load() { try { const n = JSON.parse(localStorage.getItem(KEY) || 'null'); return Array.isArray(n) && n.length ? n : seed.map(x => ({ ...x })); } catch { return seed.map(x => ({ ...x })); } }

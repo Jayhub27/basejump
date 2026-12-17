@@ -46,7 +46,7 @@ def _parse_open_target(raw: str, lab_base: str) -> tuple[str, str] | None:
         "inbox": "/lab/mail.html", "local mail": "/lab/mail.html", "mailbox": "/lab/mail.html",
         "notes": "/lab/notes.html", "note": "/lab/notes.html", "notebook": "/lab/notes.html",
         "local notes": "/lab/notes.html",
-        "lab": "/lab/", "lab home": "/lab/", "home": "/lab/", "skydive lab": "/lab/",
+        "lab": "/lab/", "lab home": "/lab/", "home": "/lab/", "basejump lab": "/lab/", "basejump": "/lab/", "skydive lab": "/lab/",
     }
     if key in lab_map:
         path = lab_map[key]
