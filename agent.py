@@ -13,16 +13,18 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import urlparse
 import uuid
 from pathlib import Path
 
 from brain import Brain, BrainCancelled, BrainError
 from computer import Computer, LAB_BASE, format_dom_map, format_tabs, normalize_url
-from desktop import Desktop, find_app_spec, infer_app_goal, match_app_goal, match_close_app_goal
+from desktop import Desktop, find_app_spec, find_desktop_app, find_mentioned_apps, infer_app_goal, match_app_goal, match_close_app_goal
 from fastpath import plan_fast_task
 from screen_overlay import ScreenOverlay
 
@@ -96,6 +98,7 @@ class Agent:
         self._desktop_hash = ""
         self._desktop_refresh_busy = False
         self._tabs_text = "(one active tab)"
+        self._preview_procs: list[subprocess.Popen] = []
         self.screen_overlay = ScreenOverlay()
         self.steers: list[str] = []
         self._steers_used = 0
@@ -487,6 +490,114 @@ class Agent:
                 return "press Delete in Files"
         return ""
 
+    async def _run_multi_app_task(self, goal: str, steps: list[dict], max_steps: int):
+        """Execute a multi-app mission decomposed into sequential single-app steps."""
+        self.brain.begin_task(goal)
+        summaries: list[str] = []
+        total = len(steps)
+        for sidx, step in enumerate(steps, 1):
+            if self.cancel_requested:
+                raise BrainCancelled()
+            app_name = str(step.get("app") or "").strip()
+            instruction = str(step.get("instruction") or goal).strip()
+            spec = self._resolve_app_name(app_name)
+            if spec is None:
+                self.log("warn", f"Multi-app step {sidx}/{total}: app '{app_name}' was not found; skipping.")
+                summaries.append(f"{app_name}: app not found")
+                continue
+            self.mode = "desktop"
+            self.desktop_app = spec
+            self._desktop_hash = ""
+            self.set_state(mode="desktop", step=sidx, thought="", action="")
+            self.log("system", f"Multi-app step {sidx}/{total} — {spec.get('name')}: {instruction}")
+            self.log("thought", f"Step {sidx}/{total}: using {spec.get('name')} — {instruction}", detail="multi-app")
+            self.log("action", f'open app "{spec.get("name")}"')
+            ok, err = await self._desktop_launch(spec)
+            if not ok:
+                self.log("error", f"Could not open {spec.get('name')}: {err}")
+                summaries.append(f"{spec.get('name')}: could not open ({err})")
+                continue
+            self.log("result", f'Focused {spec.get("name")} window.')
+            self.brain.begin_task(instruction)
+            try:
+                jpeg, info, dom, size = await self._desktop_observe(publish=True)
+            except Exception:
+                jpeg, info, dom, size = None, self._desktop_page_obj(spec.get("name")), None, None
+            history: list[str] = []
+            next_results: list[str] = []
+            step_done = False
+            step_limit = max(2, min(10, max_steps))
+            for substep in range(1, step_limit + 1):
+                if self.cancel_requested:
+                    raise BrainCancelled()
+                if jpeg is None:
+                    jpeg, info, dom, size = await self._desktop_observe(publish=True)
+                width, height = size if size else Computer.image_size(jpeg)
+                shot_path = self._save_shot(jpeg)
+                self.set_state(step=substep, status="thinking", action="", thought="")
+                decision = await self.brain.decide(
+                    instruction, shot_path, width, height, info.get("url", ""), info.get("title", ""),
+                    history, LAB_BASE, dom_text="", new_results=next_results, desktop=True,
+                )
+                if self.cancel_requested:
+                    raise BrainCancelled()
+                latency = self.brain.last_latency_ms
+                self.state["latency_ms"] = latency
+                thought = decision.get("thought") or ""
+                if thought:
+                    self.log("thought", thought, detail=self._thought_detail(latency))
+                    self.set_state(thought=thought)
+                if decision.get("done"):
+                    summary = decision.get("summary") or "Done."
+                    self.log("result", f"{spec.get('name')}: {summary}")
+                    summaries.append(f"{spec.get('name')}: {summary}")
+                    step_done = True
+                    break
+                actions = decision.get("actions") or []
+                if not actions:
+                    next_results = ["The planner returned no actions; look again and decide the next step."]
+                    jpeg, info, dom, size = await self._desktop_observe(publish=True)
+                    continue
+                next_results = []
+                for action in actions:
+                    if self.cancel_requested:
+                        raise BrainCancelled()
+                    atype = str(action.get("type") or "").lower()
+                    desc = Computer.describe_action(action)
+                    self.set_state(status="acting", action=desc)
+                    self.log("action", desc)
+                    if atype in ("annotate", "overlay"):
+                        result = await self._handle_overlay_action(action, info, size, True)
+                    else:
+                        risky_label = self._desktop_risk_label(action)
+                        if risky_label and self.state.get("approval_enabled"):
+                            self.set_state(status="waiting_approval", action=risky_label)
+                            approved = await self._request_approval(risky_label, action)
+                            if self.cancel_requested:
+                                raise BrainCancelled()
+                            if not approved:
+                                self._finish_task(f"Stopped before {risky_label} — waiting for your approval.",
+                                                  success=False, kind="denied")
+                                return
+                            self.log("approval", f"Approved: {risky_label}")
+                            self.set_state(pending=None, status="acting")
+                        result = await asyncio.to_thread(self.desktop.execute_action, self.desktop_wid, action)
+                    self.log("result", result)
+                    line = f"Step {substep}: {desc} -> {result}"
+                    history.append(line)
+                    if len(history) > 24:
+                        history[:] = history[-24:]
+                    next_results.append(line)
+                    try:
+                        await self._desktop_observe(publish=True)
+                    except Exception:
+                        pass
+                jpeg, info, dom, size = await self._desktop_observe(publish=True)
+            if not step_done:
+                summaries.append(f"{spec.get('name')}: stopped after {step_limit} steps")
+        summary = " | ".join(summaries) if summaries else "Done."
+        self._finish_task(summary[:700], success=True, kind="done")
+
     async def _run_desktop_task(self, goal: str, app_intent: dict, history: list[str],
                                 next_results: list[str], max_steps: int) -> bool:
         """Open or focus a native desktop app and complete the goal via real X11 input."""
@@ -538,6 +649,7 @@ class Agent:
             self.log("result", f'Focused {app["name"]} window.')
         self.brain.begin_task(goal)
         jpeg, info, dom, size = await self._desktop_observe(publish=True)
+        recent_switches: list[str] = []
 
         for step in range(1, max_steps + 1):
             if self.cancel_requested:
@@ -580,8 +692,37 @@ class Agent:
                 desc = Computer.describe_action(action)
                 self.set_state(status="acting", action=desc)
                 self.log("action", desc)
-                if str(action.get("type") or "").lower() in ("annotate", "overlay"):
+                atype = str(action.get("type") or "").lower()
+                if atype in ("annotate", "overlay"):
                     result = await self._handle_overlay_action(action, info, size, True)
+                elif atype in ("open_app", "switch_app", "focus_app"):
+                    target_name = str(action.get("app") or action.get("name") or action.get("target") or "").strip()
+                    spec = self._resolve_app_name(target_name)
+                    if spec is None:
+                        result = (f"Error: app '{target_name}' not found. Installed examples: Files, Calculator, Text Editor, "
+                                  f"Terminal, VSCodium, Settings, App Center, Disk Usage Analyzer, System Monitor, Image Viewer.")
+                    else:
+                        target_key = str(spec.get("key") or spec.get("name") or target_name)
+                        current_key = str((self.desktop_app or {}).get("key") or "")
+                        if target_key == current_key:
+                            result = f'{spec.get("name")} is already the active app — stay here and take the next action.'
+                        elif recent_switches.count(target_key) >= 2:
+                            result = (f"Blocked repeated app switch to {spec.get('name')}: you already switched back and forth. "
+                                      f"Stop switching apps and finish the remaining work in the current app; use RECENT STEPS to see what is already done.")
+                            self.log("warn", result)
+                        else:
+                            ok2, err2 = await self._desktop_launch(spec)
+                            if not ok2:
+                                result = f"Error: could not open {spec.get('name')}: {err2}"
+                            else:
+                                self.desktop_app = spec
+                                recent_switches.append(target_key)
+                                recent_switches[:] = recent_switches[-6:]
+                                try:
+                                    jpeg, info, dom, size = await self._desktop_observe(publish=True)
+                                except Exception:
+                                    pass
+                                result = f'Switched to {spec.get("name")} window "{info.get("title") or spec.get("name")}".'
                 else:
                     risky_label = self._desktop_risk_label(action)
                     if risky_label and self.state.get("approval_enabled"):
@@ -755,7 +896,12 @@ class Agent:
                 return True
         self.set_state(status="acting", action=desc)
         self.log("action", desc)
-        action_timeout = 25.0 if atype == "navigate" else 12.0
+        if atype in ("new_tab", "switch_tab", "close_tab"):
+            action_timeout = 35.0
+        elif atype == "navigate":
+            action_timeout = 25.0
+        else:
+            action_timeout = 12.0
         try:
             result = await asyncio.wait_for(self.computer.execute(action, step=step), timeout=action_timeout)
         except asyncio.TimeoutError:
@@ -1159,6 +1305,141 @@ class Agent:
                 return True
         return False
 
+    # ---------- webpage / web app builder ----------
+    def _is_web_build_goal(self, goal: str) -> bool:
+        g = re.sub(r"\s+", " ", str(goal or "").strip())
+        low = g.lower()
+        if not low or re.match(r"^(?:open|go\s+to|visit|navigate\s+to)\b", low):
+            return False
+        if not re.search(r"\b(web\s*page|web\s*site|web\s*app|landing\s+page|html\s+(?:page|site|app)|"
+                         r"(?:clone|recreate|replicate|copy)\s+(?:of\s+)?(?:this|the|that|a)?\s*(?:web\s*page|web\s*site|page|site))\b", low):
+            return False
+        return bool(re.search(r"\b(create|build|make|clone|recreate|replicate|copy|rebuild|design|code|write|develop)\b", low))
+
+    def _is_ui_url(self, url: str) -> bool:
+        try:
+            u = urlparse(url or "")
+            b = urlparse(LAB_BASE)
+            return f"{u.scheme}://{u.netloc}" == f"{b.scheme}://{b.netloc}" and u.path in ("", "/", "/index.html")
+        except Exception:
+            return False
+
+    async def _run_web_build_task(self, goal: str):
+        """Generate a standalone HTML page/clone, save it to a project folder, serve and preview it in a new tab."""
+        if self.mode == "desktop":
+            self.mode = "browser"
+            self.desktop_window = None
+            self.desktop_wid = None
+            self.desktop_app = None
+            self._desktop_hash = ""
+            self.set_state(mode="browser")
+        await self.ensure_screencast()
+        page_url = page_title = page_text = dom_text = ""
+        screenshot = None
+        use_ref = bool(re.search(r"\b(clone|recreate|replicate|copy|rebuild|this\s+(?:web\s*page|page|site|website)|current\s+(?:page|site|website))\b", goal, re.I))
+        try:
+            page = await self.computer.connect()
+            snap = await self.computer.observe()
+            page_url = str(snap.get("url") or getattr(page, "url", "") or "")
+            page_title = str(snap.get("title") or "")
+            if use_ref and page_url and not self._is_ui_url(page_url):
+                dom_text = format_dom_map(snap, limit=40)
+                try:
+                    page_text = await self.computer.evaluate_js("() => (document.body && document.body.innerText || '').slice(0, 2800)") or ""
+                except Exception:
+                    page_text = ""
+                try:
+                    screenshot = self.computer.latest_shot
+                    if not screenshot or not self.computer.latest_shot_ts or time.time() - self.computer.latest_shot_ts > 2.0:
+                        data = await asyncio.wait_for(page.screenshot(type="jpeg", quality=78, timeout=10000), timeout=12)
+                        screenshot = bytes(data)
+                except Exception:
+                    screenshot = self.computer.latest_shot
+        except Exception:
+            pass
+        if not use_ref:
+            page_url = page_title = page_text = dom_text = ""
+            screenshot = None
+        label = f'clone of "{page_title or page_url}"' if (use_ref and (page_title or page_url)) else "new webpage"
+        self.set_state(status="thinking", action=f"building {label}", thought="Writing a standalone HTML/CSS/JS page with the planner…")
+        self.log("thought", f"Building a standalone {label} from scratch with the code planner.", detail="web builder")
+        self.log("action", f"generate HTML ({label})")
+        t0 = time.perf_counter()
+        try:
+            html = await self.brain.generate_html(
+                goal, page_url if use_ref else "", page_title if use_ref else "",
+                dom_text if use_ref else "", page_text if use_ref else "", screenshot if use_ref else None,
+            )
+        except Exception as exc:
+            msg = str(exc).splitlines()[0][:220] if str(exc) else exc.__class__.__name__
+            self.log("error", f"Web builder failed: {msg}")
+            self._finish_task(f"Could not build the page: {msg}", success=False, kind="error")
+            return
+        gen_ms = int((time.perf_counter() - t0) * 1000)
+        projects = Path.home() / "Documents" / "basejump-projects"
+        slug = re.sub(r"[^a-z0-9]+", "-", (page_title or "site").lower()).strip("-")[:36] or "site"
+        folder = projects / f"{slug}-{time.strftime('%Y%m%d-%H%M%S')}"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            index = folder / "index.html"
+            index.write_text(html, encoding="utf-8")
+        except Exception as exc:
+            self.log("error", f"Could not save generated page: {str(exc)[:180]}")
+            self._finish_task(f"Could not save the generated page: {str(exc)[:160]}", success=False, kind="error")
+            return
+        self.log("result", f"Generated {len(html):,} chars of standalone HTML in {gen_ms} ms -> {index}")
+        # serve the folder locally on a free loopback port
+        port = 0
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            proc = await asyncio.to_thread(
+                subprocess.Popen,
+                [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(folder)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self._preview_procs.append(proc)
+            url = f"http://127.0.0.1:{port}/index.html"
+            self.log("action", f"serve preview {url}")
+            ready = False
+            for _ in range(25):
+                try:
+                    with urllib.request.urlopen(url, timeout=0.6) as r:
+                        if 200 <= int(getattr(r, "status", 200)) < 400:
+                            ready = True
+                            break
+                except Exception:
+                    await asyncio.sleep(0.15)
+            self.log("result", f"Preview server {'ready' if ready else 'did not respond'} at {url}.")
+            self.log("action", f"open preview tab {url}")
+            try:
+                res = await asyncio.wait_for(self.computer.execute({"type": "new_tab", "url": url}, step=0), timeout=30.0)
+            except asyncio.TimeoutError:
+                res = "Error: opening preview tab timed out."
+            self.log("result", res)
+            try:
+                await self._observe_for_planner(force_direct=True)
+            except Exception:
+                pass
+            self._finish_task(f"Built {label}: saved {index} and opened preview at {url}.", success=True, kind="done")
+        except Exception as exc:
+            self.log("error", f"Preview failed: {str(exc)[:180]}")
+            self._finish_task(f"Generated page saved to {index}, but preview failed: {str(exc)[:140]}.", success=True, kind="done")
+
+    def _resolve_app_name(self, name: str) -> dict | None:
+        low = re.sub(r"\s+", " ", str(name or "").strip().lower())
+        if not low:
+            return None
+        spec = find_app_spec(low)
+        if spec:
+            return spec
+        m = match_app_goal("open " + low)
+        if m and m.get("app"):
+            return m["app"]
+        return find_desktop_app(low)
+
     # ---------- local app integrations (TOS Analyzer dashboard) ----------
     def _tos_dir(self) -> Path:
         raw = os.environ.get("TOS_ANALYZER_DIR")
@@ -1284,6 +1565,16 @@ class Agent:
                 return
             # TOS Analyzer is a local web dashboard; open it in the controlled Brave window.
             tos_kind = self._tos_goal_kind(goal)
+            if tos_kind is None and self._is_web_build_goal(goal):
+                await self._run_web_build_task(goal)
+                return
+            if tos_kind is None:
+                mentioned_apps = find_mentioned_apps(goal)
+                if len(mentioned_apps) >= 2:
+                    mission = await self.brain.plan_mission(goal, ", ".join(a.get("name", "") for a in mentioned_apps))
+                    if mission and len(mission) >= 2:
+                        await self._run_multi_app_task(goal, mission, max_steps)
+                        return
             # ---- native desktop app goals (Files, Terminal, Text Editor, Calculator, ...) ----
             app_intent = None if tos_kind else match_app_goal(goal)
             browser_request = True if tos_kind else self._is_browser_request(goal)

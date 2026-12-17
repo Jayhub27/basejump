@@ -425,6 +425,44 @@ _SHIFTED_CHARS = {
 }
 
 
+def find_mentioned_apps(goal: str) -> list[dict]:
+    """Return distinct known native apps mentioned in a goal, ordered by first mention."""
+    g = re.sub(r"\s+", " ", str(goal or "").strip())
+    if not g:
+        return []
+    found: list[tuple[int, dict]] = []
+    seen: set[str] = set()
+    seen_names: set[str] = set()
+    for app in APPS:
+        best = None
+        for alias in app.get("aliases") or []:
+            m = re.search(r"(?<![A-Za-z0-9])" + re.escape(alias) + r"(?![A-Za-z0-9])", g, re.I)
+            if m and (best is None or m.start() < best):
+                best = m.start()
+        if best is not None and app.get("key") not in seen:
+            seen.add(app.get("key"))
+            seen_names.add(str(app.get("name") or "").lower())
+            found.append((best, app))
+    # Longer multi-word desktop display names (e.g. "Disk Usage Analyzer")
+    try:
+        entries = _desktop_entries()
+    except Exception:
+        entries = {}
+    for name, spec in entries.items():
+        if len(name) < 6 or " " not in name:
+            continue
+        key = spec.get("key")
+        if key in seen or name.lower() in seen_names:
+            continue
+        m = re.search(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", g, re.I)
+        if m:
+            seen.add(key)
+            seen_names.add(name.lower())
+            found.append((m.start(), spec))
+    found.sort(key=lambda x: x[0])
+    return [spec for _, spec in found]
+
+
 class _XClientMessageData(ctypes.Union):
     _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
 

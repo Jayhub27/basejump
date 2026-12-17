@@ -875,6 +875,9 @@ class Computer:
                     if target is None:
                         summary = "; ".join(f'[{i}] {await self._tab_title(p)}' for i, p in enumerate(pages, 1))
                         return f"Error: could not find that tab. Open tabs: {summary}"
+                    if target is self.page:
+                        return (f'Tab {idx} is already active: "{title}" ({target.url}). '
+                                f'No switch was needed — do NOT call switch_tab again; reply done=true or act on this tab.')
                     try:
                         await target.bring_to_front()
                     except Exception:

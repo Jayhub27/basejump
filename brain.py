@@ -293,6 +293,7 @@ ACTIONS you can put in "actions" (executed in order, max 8):
 - {{"type":"key","key":"Enter"}}  keys: Enter, Tab, Escape, Backspace, Delete, ArrowLeft/Right/Up/Down, Home, End, PageUp, PageDown, Control+A, Control+C, Control+V, Control+S...
 - {{"type":"wait","ms":500}}
 - {{"type":"annotate","text":"Click here","x":123,"y":456,"shape":"circle","radius":40,"color":"#ffd574","duration_ms":8000}}  draw a circle/box/arrow/line or on-screen text annotation (or pass an items array)
+- {{"type":"open_app","app":"VSCodium"}}  open/focus another installed app and continue this same task there (multi-app workflow)
 Click a field before typing. To replace a field: click it, key Control+A, then type.
 
 RULES:
@@ -302,6 +303,8 @@ RULES:
 - Only reply done=true when the attached screenshot itself visibly shows the requested result. If you have not actually clicked or typed yet, issue those actions now.
 - Do not refuse or give up on a legitimate task inside this app; use visible controls, menus, or keyboard shortcuts to complete it. Only report failure if the app truly cannot do it.
 - When the user asks to show/point out/circle/annotate/teach where to click or display on-screen text, you MUST emit annotate actions with window-screenshot coordinates (optional items array for multiple marks); never reply done=true before the annotate action has executed. Annotate does not click.
+- For multi-app tasks, use open_app to switch to the next app and continue from its fresh screenshot. Useful installed apps: Files, Calculator, Text Editor, Terminal, Settings, VSCodium, Obsidian, App Center, Disk Usage Analyzer, System Monitor, Image Viewer.
+- Track completed sub-tasks using RECENT STEPS: if you already calculated a result in Calculator and switched to Text Editor, do NOT switch back to Calculator — type the result in the current app and finish. Never alternate between two apps without doing real work in each visit.
 - When the goal is achieved, finish with done=true and a short summary reporting visible facts.
 
 Reply with EXACTLY ONE JSON object and stop immediately. No markdown fences, no commentary, no second object.
@@ -365,7 +368,7 @@ RULES:
 - If CURRENT PAGE is already the URL you want to visit, NEVER emit navigate to that same URL again; act on the visible page instead (click a link/thumbnail, search, scroll, play, etc.).
 - After navigating, opening, switching or closing a tab, stop and wait for the next screenshot (do not batch more actions after a tab change).
 - Use OPEN BROWSER TABS: if the user mentions a tab/site that is already open, switch to it instead of opening a duplicate.
-- If the user asks to switch tabs, you MUST emit a switch_tab action; never reply done before the tab list shows the requested tab as [ACTIVE].
+- If the user asks to switch tabs, you MUST emit a switch_tab action; never reply done before the tab list shows the requested tab as [ACTIVE]. If the requested tab is ALREADY marked [ACTIVE], reply done=true immediately — never emit switch_tab to the already-active tab or repeat an action that returned "already active".
 - If a high-impact button like Send is pending approval, never click it again automatically.
 - Emit keyboard shortcuts as {{"type":"key","key":"Control+A"}} (never {{"type":"control+a"}}).
 - When the user asks to show/point out/circle/annotate/teach where to click or display on-screen text, you MUST emit an annotate action with screenshot-pixel coordinates; use one annotate action with an items array for multiple marks. Never reply done=true for an annotation request before the annotate action has actually executed.
@@ -434,6 +437,70 @@ class DirectGoClient:
             except Exception:
                 pass
         self.client = None
+
+    async def complete(self, prompt: str, jpeg: bytes | None = None, max_tokens: int = 5000,
+                       temperature: float = 0.15, timeout: float = 120.0) -> str:
+        """Raw streaming text completion (used for code/HTML generation, not JSON decisions)."""
+        if not self.key:
+            raise DirectUnavailable("OpenCode Go key not found in local OpenCode auth.json")
+        client = await self._get_client()
+        content = [{"type": "text", "text": prompt}]
+        if jpeg:
+            content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}})
+        body = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        headers = {"x-opencode-session": self.session_id}
+
+        async def run() -> tuple[str, str | None]:
+            buf: list[str] = []
+            finish = None
+            async with client.stream("POST", GO_CHAT_URL, json=body, headers=headers,
+                                     timeout=httpx.Timeout(connect=4.0, read=35.0, write=10.0, pool=3.0)) as resp:
+                if resp.status_code != 200:
+                    raw = (await resp.aread()).decode("utf-8", "replace")
+                    raise RuntimeError(f"direct HTTP {resp.status_code}: {raw[:180]}")
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data)
+                    except Exception:
+                        continue
+                    if isinstance(ev.get("error"), dict):
+                        raise RuntimeError(str(ev["error"])[:220])
+                    for ch in ev.get("choices") or []:
+                        if ch.get("finish_reason"):
+                            finish = ch["finish_reason"]
+                        delta = ch.get("delta") or {}
+                        text = delta.get("content")
+                        if isinstance(text, list):
+                            text = "".join(str(x.get("text") or "") for x in text if isinstance(x, dict))
+                        if text:
+                            buf.append(str(text))
+            return "".join(buf), finish
+
+        try:
+            text, finish = await asyncio.wait_for(run(), timeout=timeout)
+            if not text.strip() and finish == "length":
+                body["max_tokens"] = min(12000, max_tokens * 2)
+                text, finish = await asyncio.wait_for(run(), timeout=timeout)
+            if not text.strip():
+                raise RuntimeError("direct completion returned no text")
+            return text
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.last_error = str(exc).splitlines()[0][:220] if str(exc) else exc.__class__.__name__
+            self.unavailable_until = time.monotonic() + (120.0 if ("HTTP 401" in self.last_error or "HTTP 403" in self.last_error) else 15.0)
+            raise
 
     async def decide(self, prompt: str, jpeg: bytes, read_timeout: float | None = None) -> dict:
         if not self.key:
@@ -713,6 +780,97 @@ class Brain:
                 return decision
             error_note = f"unparseable output: {text[:160]}"
         raise BrainError("planner did not return valid JSON")
+
+    async def plan_mission(self, goal: str, apps_hint: str = "") -> list[dict] | None:
+        """Decompose a multi-app goal into sequential single-app instructions."""
+        if not (self.direct_enabled and self.direct.available):
+            return None
+        prompt = f"""You are planning a multi-app computer-use task on a Linux desktop. Break the user's task into an ordered list of steps that each happen inside ONE native app window. Return ONLY JSON:
+{{"steps":[{{"app":"Calculator","instruction":"Compute 6 * 7 and confirm the result."}},{{"app":"Text Editor","instruction":"Type 'The answer is 42' into the document. Do not save."}}]}}
+
+Rules:
+- 1 to 5 steps. Every instruction must be a self-contained single-app goal for a vision agent looking only at that app's screenshot.
+- Do not split work inside the same app into multiple steps; merge consecutive actions for the same app.
+- Do not create steps that just switch apps back and forth; order the real work logically.
+- Use installed app names like: {apps_hint or "Calculator, Text Editor, Terminal, VSCodium, Files, Settings, System Monitor, Image Viewer, App Center, Disk Usage Analyzer"}.
+- If the task only needs one app, return a single step.
+
+USER TASK:
+{goal}"""
+        try:
+            raw = await self.direct.complete(prompt, max_tokens=800, temperature=0, timeout=40.0)
+        except Exception as exc:
+            self.last_direct_error = str(exc)[:200]
+            return None
+        obj = strip_to_json(raw)
+        if not isinstance(obj, dict) or not isinstance(obj.get("steps"), list):
+            return None
+        steps = []
+        for st in obj.get("steps")[:5]:
+            if not isinstance(st, dict):
+                continue
+            app = str(st.get("app") or "").strip()
+            instr = str(st.get("instruction") or st.get("goal") or "").strip()
+            if app and instr:
+                steps.append({"app": app, "instruction": instr[:600]})
+        return steps or None
+
+    async def generate_html(self, goal: str, page_url: str = "", page_title: str = "",
+                            dom_text: str = "", page_text: str = "", screenshot: bytes | None = None) -> str:
+        """Generate a complete standalone HTML/CSS/JS page from a natural-language build request."""
+        prompt = f"""You are an expert front-end engineer. Create a complete, polished, standalone single-file webpage that fulfills the user's request.
+
+USER REQUEST:
+{goal}
+
+"""
+        if page_url or page_title:
+            prompt += f"""REFERENCE PAGE (if the request asks to clone/recreate it, reproduce its layout, colors, controls, labels and visible content faithfully from the screenshot and DOM/text):
+URL: {page_url}
+TITLE: {page_title}
+VISIBLE PAGE TEXT:
+{page_text[:2500]}
+
+VISIBLE INTERACTIVE ELEMENTS:
+{dom_text[:3500]}
+
+"""
+        prompt += """Requirements:
+- Return ONLY the complete HTML file starting with <!DOCTYPE html>. No markdown fences, no explanation.
+- Use inline CSS and vanilla JavaScript in the same file; make it self-contained (no local file dependencies; external CDN images/fonts are optional).
+- Make it responsive and visually polished; implement simple working interactions for visible controls/forms/tabs.
+- For clones, match the reference's structure, colors, typography, spacing, labels and content closely, and make obvious buttons/forms interactive.
+"""
+        if self.direct_enabled and self.direct.available:
+            try:
+                text = await self.direct.complete(
+                    prompt, jpeg=screenshot,
+                    max_tokens=int(os.environ.get("SKYDIVE_CODE_MAX_TOKENS", "5000")),
+                    timeout=120.0,
+                )
+                return self._clean_html(text)
+            except Exception as exc:
+                # fall through to a second attempt or CLI below
+                self.last_direct_error = str(exc)[:200]
+        raise BrainError(self.last_direct_error or "Direct streaming planner is unavailable for code generation.")
+
+    @staticmethod
+    def _clean_html(raw: str) -> str:
+        text = str(raw or "").strip()
+        m = re.search(r"```(?:html|HTML)?\s*(.*?)```", text, flags=re.S)
+        if m:
+            text = m.group(1).strip()
+        low = text.lower()
+        start = low.find("<!doctype html")
+        if start < 0:
+            start = low.find("<html")
+        if start > 0:
+            text = text[start:]
+        if "<html" not in text.lower() and "<body" not in text.lower():
+            raise BrainError("Model output did not contain HTML.")
+        if "<html" not in text.lower():
+            text = "<!DOCTYPE html>\n<html>\n<body>\n" + text + "\n</body>\n</html>"
+        return text
 
     async def decide(self, goal: str, shot_path: str, width: int, height: int,
                      url: str, title: str, history: list[str], lab_base: str,
