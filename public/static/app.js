@@ -4,7 +4,7 @@
   const ICONS = { user: 'You', thought: '✦', action: '➤', result: '✓', done: '★', error: '!', warn: '!', approval: '◈', system: '●' };
   let appState = {
     status: 'idle', goal: '', task_id: 0, step: 0, thought: '', action: '',
-    approval_enabled: true, tts_enabled: true, pending: null, page: { url: '', title: '' }, tabs: [], mode: 'browser', latency_ms: 0, model: '',
+    approval_enabled: true, tts_enabled: true, pending: null, page: { url: '', title: '' }, tabs: [], mode: 'browser', latency_ms: 0, model: '', mouse_speed: 'normal', overlay: null, overlay_bg: '#0b1020', overlay_fg: '#eaf3ff',
   };
   let logs = [];
   let prevPendingKey = '';
@@ -79,6 +79,101 @@
     }
   }
 
+  function wrapOverlayText(text, maxChars) {
+    const out = [];
+    String(text || '').replace(/\r/g, ' ').trim().split('\n').forEach(para => {
+      const words = para.split(/\s+/).filter(Boolean);
+      if (!words.length) { out.push(''); return; }
+      let cur = '';
+      words.forEach(word => {
+        const cand = (cur + ' ' + word).trim();
+        if (cand.length <= maxChars || !cur) cur = cand;
+        else { out.push(cur); cur = word; }
+      });
+      if (cur) out.push(cur);
+    });
+    return out.slice(0, 5);
+  }
+
+  function renderOverlay() {
+    const svg = $('mirror-annotations');
+    if (!svg) return;
+    const ov = appState.overlay;
+    if (!ov || !Array.isArray(ov.elements) || !ov.elements.length) {
+      if (svg.dataset.sig) { svg.innerHTML = ''; svg.dataset.sig = ''; }
+      svg.classList.add('hidden');
+      return;
+    }
+    const sig = JSON.stringify(ov);
+    if (svg.dataset.sig === sig) { svg.classList.remove('hidden'); return; }
+    svg.dataset.sig = sig;
+    const size = Array.isArray(ov.size) ? ov.size : [];
+    const w = Number(size[0]) || 1408, h = Number(size[1]) || 777;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    const fg = ov.fg || '#eaf3ff', bg = ov.bg || '#0b1020';
+    const NS = 'http://www.w3.org/2000/svg';
+    const make = (tag, attrs, text) => {
+      const el = document.createElementNS(NS, tag);
+      Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, v));
+      if (text != null) el.textContent = text;
+      return el;
+    };
+    const addLabel = (text, cx, cy, opts = {}) => {
+      const lines = wrapOverlayText(text, opts.chars || 54);
+      if (!lines.length) return;
+      const size = opts.size || 18, lh = size * 1.32, padX = 14, padY = 10;
+      const maxLen = Math.max(...lines.map(l => l.length), 1);
+      const boxW = Math.min(780, Math.max(80, maxLen * size * 0.56 + padX * 2));
+      const boxH = lh * lines.length + padY * 2;
+      let bx, by;
+      if (opts.banner) { bx = (w - boxW) / 2; by = 36; }
+      else {
+        bx = Math.max(12, Math.min(cx - boxW / 2, w - boxW - 12));
+        by = Math.max(12, Math.min(cy - boxH / 2, h - boxH - 12));
+      }
+      const g = make('g');
+      g.appendChild(make('rect', { x: bx, y: by, width: boxW, height: boxH, rx: 12, fill: bg, 'fill-opacity': 0.92, stroke: '#ffffff', 'stroke-opacity': 0.22, 'stroke-width': 1.5 }));
+      lines.forEach((ln, i) => {
+        g.appendChild(make('text', { x: bx + boxW / 2, y: by + padY + size * 0.95 + i * lh, 'text-anchor': 'middle', 'font-family': 'Inter, system-ui, sans-serif', 'font-size': size, 'font-weight': 600, fill: fg }, ln));
+      });
+      svg.appendChild(g);
+    };
+    svg.innerHTML = '';
+    ov.elements.forEach(el => {
+      const kind = String(el.kind || 'text').toLowerCase();
+      const color = el.color || '#4f8dff';
+      const x = Number(el.x ?? w / 2), y = Number(el.y ?? 80);
+      if (kind === 'circle') {
+        const r = Number(el.radius || el.r || 48);
+        svg.appendChild(make('circle', { cx: x, cy: y, r: r + 7, fill: 'none', stroke: color, 'stroke-opacity': 0.22, 'stroke-width': 12 }));
+        svg.appendChild(make('circle', { cx: x, cy: y, r: r, fill: 'none', stroke: color, 'stroke-width': 4 }));
+        if (el.text) addLabel(el.text, x, Math.min(h - 70, y + r + 38), { size: 15, chars: 38 });
+      } else if (kind === 'box') {
+        const bw = Number(el.w || 140), bh = Number(el.h || 52);
+        svg.appendChild(make('rect', { x: x - bw / 2, y: y - bh / 2, width: bw, height: bh, rx: 10, fill: 'none', stroke: color, 'stroke-width': 4 }));
+        if (el.text) addLabel(el.text, x, Math.min(h - 70, y + bh / 2 + 32), { size: 15, chars: 38 });
+      } else if (kind === 'arrow' || kind === 'line') {
+        const x1 = Number(el.x1 ?? x - 60), y1 = Number(el.y1 ?? y - 40), x2 = Number(el.x2 ?? x), y2 = Number(el.y2 ?? y);
+        svg.appendChild(make('line', { x1, y1, x2, y2, stroke: color, 'stroke-width': 4, 'stroke-linecap': 'round' }));
+        if (kind === 'arrow') {
+          const ang = Math.atan2(y2 - y1, x2 - x1), hd = 16;
+          const p1 = `${x2},${y2}`;
+          const p2 = `${x2 - hd * Math.cos(ang - 0.45)},${y2 - hd * Math.sin(ang - 0.45)}`;
+          const p3 = `${x2 - hd * Math.cos(ang + 0.45)},${y2 - hd * Math.sin(ang + 0.45)}`;
+          svg.appendChild(make('polygon', { points: `${p1} ${p2} ${p3}`, fill: color }));
+        }
+        if (el.text) addLabel(el.text, (x1 + x2) / 2, Math.max(50, Math.min(y1, y2) - 34), { size: 15, chars: 38 });
+      } else {
+        const sz = Math.max(12, Math.min(34, Number(el.size || 18)));
+        const hasXY = ('x' in el && 'y' in el);
+        if (hasXY) addLabel(el.text || '', x, y, { size: sz, chars: 54 });
+        else addLabel(el.text || '', w / 2, 0, { size: sz, chars: 54, banner: true });
+      }
+    });
+    svg.classList.remove('hidden');
+  }
+
   function renderTabs() {
     const bar = $('tabs-bar');
     if (!bar) return;
@@ -112,8 +207,14 @@
     const busy = isBusy(st);
     document.body.classList.toggle('busy', busy);
     $('stop-btn').classList.toggle('hidden', !busy);
-    $('cmd-send').disabled = busy;
-    $('cmd-input').placeholder = busy ? 'Basejump is working — press Stop to interrupt' : 'Ask Basejump to open an app, use the browser, or do a task…';
+    const stopping = st === 'stopping';
+    $('cmd-send').disabled = stopping;
+    $('cmd-input').disabled = stopping;
+    $('cmd-input').placeholder = stopping ? 'Stopping…'
+      : (st === 'waiting_approval' ? 'Reply approve / cancel, or steer the task…'
+        : (busy ? 'Steer or add to the current task…' : 'Ask Basejump to open an app, use the browser, or do a task…'));
+    const speedSel = $('mouse-speed');
+    if (speedSel) speedSel.value = appState.mouse_speed || 'normal';
 
     const chip = $('status-chip');
     if (chip) {
@@ -139,6 +240,7 @@
     const targetChip = $('target-chip');
     if (targetChip) targetChip.textContent = appState.mode === 'desktop' ? 'Native app · X11 desktop window' : 'Basejump Computer · real Brave window';
     renderTabs();
+    renderOverlay();
     if ($('mirror-url')) $('mirror-url').textContent = page.url || 'connecting…';
     if ($('page-title')) $('page-title').textContent = page.title || 'Basejump Computer';
     if ($('page-url')) $('page-url').textContent = page.url || 'http://127.0.0.1:4180/lab/';
@@ -391,6 +493,9 @@
         toast(data.message || 'Basejump could not start that.', r.status === 409 ? 'warn' : 'error', 4200);
         return { ok: false, ...data };
       }
+      if (data.result === 'steered' || data.message === 'steered') {
+        toast('Steered the current task.', 'info', 1800);
+      }
       return { ok: true, ...data };
     } catch (err) {
       toast(`Cannot reach the Basejump backend: ${err.message || err}`, 'error', 4600);
@@ -425,6 +530,14 @@
         const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tts_enabled: val }) });
         if (!r.ok) throw new Error('failed');
       } catch { e.target.checked = !val; toast('Could not save that setting.', 'error'); }
+    });
+    $('mouse-speed')?.addEventListener('change', async (e) => {
+      const val = e.target.value;
+      try {
+        const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mouse_speed: val }) });
+        if (!r.ok) throw new Error('failed');
+        toast(`Mouse speed: ${val}.`, 'info', 1800);
+      } catch { e.target.value = appState.mouse_speed || 'normal'; toast('Could not save that setting.', 'error'); }
     });
 
     $('stop-btn').addEventListener('click', async () => {
@@ -477,6 +590,20 @@
       if (!spaceKey) return;
       const info = spaceKey; spaceKey = null;
       if (!info.wasListening && performance.now() - info.t >= 220) releasePtt();
+    });
+
+    // Escape twice quickly stops the current task (article-style interrupt).
+    let escAt = 0;
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.repeat) return;
+      const now = performance.now();
+      if (now - escAt < 700) {
+        escAt = 0;
+        fetch('/api/stop', { method: 'POST' }).catch(() => {});
+      } else {
+        escAt = now;
+        if (isBusy(appState.status)) showSubtitle('Press Esc again to stop', 1400);
+      }
     });
 
     // Orb + mic buttons.

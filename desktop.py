@@ -415,6 +415,8 @@ class Desktop:
     def __init__(self):
         self.env = dict(_DESKTOP_ENV)
         self.lock = threading.RLock()
+        self.mouse_speed = "normal"
+        self._last_xy = None
         self._dpy = None
         self._x = None
         self._t = None
@@ -937,6 +939,30 @@ class Desktop:
                 self._t.XTestFakeKeyEvent(d, kc, 0, 0)
         self._x.XSync(d, 0)
 
+    def _move_pointer(self, d, x: int, y: int):
+        """Move the real X11 pointer; slow mode visibly glides so cursor motion is easy to follow."""
+        speed = str(getattr(self, "mouse_speed", "normal") or "normal").lower()
+        if speed == "fast":
+            self._t.XTestFakeMotionEvent(d, 0, x, y, 0)
+            self._x.XSync(d, 0)
+            self._last_xy = (x, y)
+            return
+        start = self._last_xy
+        if start is None:
+            start = (max(0, x - 160), max(0, y - 90)) if speed == "slow" else (x, y)
+        sx, sy = start
+        steps, delay = (18, 0.018) if speed == "slow" else (5, 0.006)
+        if sx == x and sy == y:
+            steps = 1
+        for i in range(1, steps + 1):
+            mx = int(round(sx + (x - sx) * i / steps))
+            my = int(round(sy + (y - sy) * i / steps))
+            self._t.XTestFakeMotionEvent(d, 0, mx, my, 0)
+            self._x.XSync(d, 0)
+            if delay and i < steps:
+                time.sleep(delay)
+        self._last_xy = (x, y)
+
     def execute_action(self, wid: int, action: dict) -> str:
         """Execute a planner action inside an X11 window with real XTest input."""
         atype = str(action.get("type") or "").lower()
@@ -951,8 +977,7 @@ class Desktop:
 
                 if atype == "click":
                     x, y = pt()
-                    self._t.XTestFakeMotionEvent(d, 0, x, y, 0)
-                    self._x.XSync(d, 0)
+                    self._move_pointer(d, x, y)
                     btn = {"left": 1, "middle": 2, "right": 3}.get(str(action.get("button") or "left"), 1)
                     self._t.XTestFakeButtonEvent(d, btn, 1, 0)
                     self._t.XTestFakeButtonEvent(d, btn, 0, 0)
@@ -961,8 +986,7 @@ class Desktop:
                     return f"Clicked at ({int(action.get('x', 0))}, {int(action.get('y', 0))})."
                 if atype == "double_click":
                     x, y = pt()
-                    self._t.XTestFakeMotionEvent(d, 0, x, y, 0)
-                    self._x.XSync(d, 0)
+                    self._move_pointer(d, x, y)
                     for _ in range(2):
                         self._t.XTestFakeButtonEvent(d, 1, 1, 0)
                         self._t.XTestFakeButtonEvent(d, 1, 0, 0)
@@ -973,8 +997,7 @@ class Desktop:
                     return f"Double-clicked at ({int(action.get('x', 0))}, {int(action.get('y', 0))})."
                 if atype == "right_click":
                     x, y = pt()
-                    self._t.XTestFakeMotionEvent(d, 0, x, y, 0)
-                    self._x.XSync(d, 0)
+                    self._move_pointer(d, x, y)
                     self._t.XTestFakeButtonEvent(d, 3, 1, 0)
                     self._t.XTestFakeButtonEvent(d, 3, 0, 0)
                     self._x.XSync(d, 0)
@@ -982,13 +1005,12 @@ class Desktop:
                     return f"Right-clicked at ({int(action.get('x', 0))}, {int(action.get('y', 0))})."
                 if atype == "move":
                     x, y = pt()
-                    self._t.XTestFakeMotionEvent(d, 0, x, y, 0)
-                    self._x.XSync(d, 0)
+                    self._move_pointer(d, x, y)
                     return f"Moved mouse to ({int(action.get('x', 0))}, {int(action.get('y', 0))})."
                 if atype == "drag":
                     x1, y1 = ox + int(action.get("x1", 0)), oy + int(action.get("y1", 0))
                     x2, y2 = ox + int(action.get("x2", 0)), oy + int(action.get("y2", 0))
-                    self._t.XTestFakeMotionEvent(d, 0, x1, y1, 0)
+                    self._move_pointer(d, x1, y1)
                     self._t.XTestFakeButtonEvent(d, 1, 1, 0)
                     for i in range(1, 13):
                         self._t.XTestFakeMotionEvent(d, 0, x1 + (x2 - x1) * i // 12, y1 + (y2 - y1) * i // 12, 0)

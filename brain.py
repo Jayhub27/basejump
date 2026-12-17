@@ -87,6 +87,8 @@ ACTIONS you can put in "actions" (execute in order, max {MAX_ACTIONS} per reply)
 - {{"type":"switch_tab","index":2}}            switch to tab 2 from the OPEN BROWSER TABS list (or use {{"title":"..."}})
 - {{"type":"close_tab","index":2}}             close tab 2 (or omit index to close the active tab)
 - {{"type":"wait","ms":800}}                   wait briefly
+- {{"type":"annotate","text":"Click the search box","x":123,"y":456,"shape":"circle","radius":40,"color":"#ffd574","duration_ms":8000}}  draw an annotation (circle/box/arrow/line/text; optional items array) on the mirror + screen overlay
+- {{"type":"annotate","text":"I'm opening Mail now"}}  show on-screen text in the overlay
 Click a field before typing. IMPORTANT: fields that already contain text (search boxes, website search inputs, email fields, note titles) APPEND unless you select first — to replace text, emit click, then key Control+A, then type in that order. The element map shows [value="..."] for non-empty inputs; read it and clear before replacing. Press Tab or click the next field to move on.
 
 REPLY FORMAT: reply with ONLY one JSON object, no markdown fences and no extra text.
@@ -103,6 +105,7 @@ RULES:
 - If a click does not seem to change anything, adjust coordinates using the latest screenshot.
 - If a high-impact button like Send is pending user approval, never click it again automatically; the system handles approvals.
 - Emit keyboard shortcuts as {{"type":"key","key":"Control+A"}} (never {{"type":"control+a"}}).
+- When the user asks to show/point out/circle/annotate/teach where to click or display on-screen text, you MUST emit an annotate action with screenshot-pixel coordinates; use one annotate action with an items array for multiple marks. Never reply done=true for an annotation request before the annotate action has actually executed. Annotate replaces the current overlay; it does not click.
 - If the user says to go to the site/result or visit a link, actually click/open that result (or navigate to the URL) and verify the destination page; do not rely only on a search snippet or AI overview.
 - Do not present AI Overview/search-snippet claims as verified facts; attribute them as unverified page claims unless confirmed on the actual site.
 - Never refuse a legitimate goal just because the current Lab page looks limited or only offers 2048/Mail/Notes — inspect the page and use navigation/search or available controls; code/script/terminal/close-app requests are routed to native desktop apps by the orchestrator.
@@ -288,6 +291,7 @@ ACTIONS you can put in "actions" (executed in order, max 8):
 - {{"type":"type","text":"hello"}}  types into the focused field
 - {{"type":"key","key":"Enter"}}  keys: Enter, Tab, Escape, Backspace, Delete, ArrowLeft/Right/Up/Down, Home, End, PageUp, PageDown, Control+A, Control+C, Control+V, Control+S...
 - {{"type":"wait","ms":500}}
+- {{"type":"annotate","text":"Click here","x":123,"y":456,"shape":"circle","radius":40,"color":"#ffd574","duration_ms":8000}}  draw a circle/box/arrow/line or on-screen text annotation (or pass an items array)
 Click a field before typing. To replace a field: click it, key Control+A, then type.
 
 RULES:
@@ -296,6 +300,7 @@ RULES:
 - Take 1-3 actions at a time if the layout may change; you can batch safe sequences (click field, type, Tab, arrow keys) up to 8 actions.
 - Only reply done=true when the attached screenshot itself visibly shows the requested result. If you have not actually clicked or typed yet, issue those actions now.
 - Do not refuse or give up on a legitimate task inside this app; use visible controls, menus, or keyboard shortcuts to complete it. Only report failure if the app truly cannot do it.
+- When the user asks to show/point out/circle/annotate/teach where to click or display on-screen text, you MUST emit annotate actions with window-screenshot coordinates (optional items array for multiple marks); never reply done=true before the annotate action has executed. Annotate does not click.
 - When the goal is achieved, finish with done=true and a short summary reporting visible facts.
 
 Reply with EXACTLY ONE JSON object and stop immediately. No markdown fences, no commentary, no second object.
@@ -346,6 +351,8 @@ LIVE INTERACTIVE ELEMENTS IN THE VIEWPORT (optional helper; @(x,y) are element c
 - {{"type":"type","text":"hello"}}  types into the focused field
 - {{"type":"key","key":"Enter"}}  keys: Enter, Tab, Escape, Backspace, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Control+A, Control+L...
 - {{"type":"navigate","url":"https://..."}} · {{"type":"wait","ms":500}} · {{"type":"go_back"}} · {{"type":"reload"}}
+- {{"type":"annotate","text":"Click the search box","x":123,"y":456,"shape":"circle","radius":40,"color":"#ffd574","duration_ms":8000}}  draw a circle/box/arrow/line/text annotation (or pass an items array)
+- {{"type":"annotate","text":"I'm opening Mail now"}}  show on-screen text in the overlay
 - {{"type":"new_tab","url":"https://..."}}  opens a real new tab and makes it active
 - {{"type":"switch_tab","index":2}}  switches to tab 2 from OPEN BROWSER TABS (or {{"title":"some words from tab title"}})
 - {{"type":"close_tab","index":2}}  closes tab 2 (omit index to close active tab)
@@ -359,7 +366,9 @@ RULES:
 - If the user asks to switch tabs, you MUST emit a switch_tab action; never reply done before the tab list shows the requested tab as [ACTIVE].
 - If a high-impact button like Send is pending approval, never click it again automatically.
 - Emit keyboard shortcuts as {{"type":"key","key":"Control+A"}} (never {{"type":"control+a"}}).
+- When the user asks to show/point out/circle/annotate/teach where to click or display on-screen text, you MUST emit an annotate action with screenshot-pixel coordinates; use one annotate action with an items array for multiple marks. Never reply done=true for an annotation request before the annotate action has actually executed.
 - If the user says to go to the site/result or visit a link, actually click/open that result (or navigate to the URL) and verify the destination page; do not rely only on a search snippet or AI overview.
+- Do not present AI Overview/search-snippet claims as verified facts; attribute them as unverified page claims unless confirmed on the actual site.
 - Never refuse a legitimate goal just because the current page looks limited; inspect it and use navigation/search or available controls. Code/script/terminal requests are routed to native desktop apps by the orchestrator.
 - Finish with done=true as soon as the goal is achieved (or if truly impossible, explain why in summary).
 

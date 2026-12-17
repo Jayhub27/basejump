@@ -21,6 +21,7 @@ from brain import Brain, BrainCancelled, BrainError
 from computer import Computer, LAB_BASE, format_dom_map, format_tabs
 from desktop import Desktop, find_app_spec, infer_app_goal, match_app_goal, match_close_app_goal
 from fastpath import plan_fast_task
+from screen_overlay import ScreenOverlay
 
 ROOT = Path(__file__).resolve().parent
 SHOT_PATH = Path("/tmp/opencode/skydive_step.jpg")
@@ -92,6 +93,12 @@ class Agent:
         self._desktop_hash = ""
         self._desktop_refresh_busy = False
         self._tabs_text = "(one active tab)"
+        self.screen_overlay = ScreenOverlay()
+        self.steers: list[str] = []
+        self._steers_used = 0
+        self._overlay_task: asyncio.Task | None = None
+        self._last_overlay_screen: list[dict] = []
+        self._last_overlay_until = 0.0
         self.state = {
             "status": "idle",
             "goal": "",
@@ -108,6 +115,10 @@ class Agent:
             "mode": "browser",
             "model": self.brain.model,
             "latency_ms": 0,
+            "mouse_speed": "normal",
+            "overlay_bg": "#0b1020",
+            "overlay_fg": "#eaf3ff",
+            "overlay": None,
             "updated_at": time.time(),
         }
 
@@ -117,6 +128,11 @@ class Agent:
         s["pending"] = dict(s["pending"]) if s.get("pending") else None
         s["page"] = dict(s.get("page") or {})
         s["tabs"] = [dict(t) for t in (s.get("tabs") or [])]
+        ov = s.get("overlay")
+        if isinstance(ov, dict):
+            ov = dict(ov)
+            ov["elements"] = [dict(e) for e in (ov.get("elements") or [])]
+            s["overlay"] = ov
         return s
 
     def set_state(self, **changes):
@@ -251,6 +267,10 @@ class Agent:
         except Exception as exc:
             msg = str(exc).splitlines()[0][:120] if str(exc) else exc.__class__.__name__
             self.log("warn", f"Waiting for the Basejump Computer browser ({msg}). Is the Brave window running on port 9223?")
+        try:
+            await asyncio.to_thread(self.screen_overlay.start)
+        except Exception:
+            pass
         asyncio.create_task(self._startup_frame())
 
     async def _startup_frame(self):
@@ -407,6 +427,9 @@ class Agent:
                 self._store_direct_frame(jpg, ts, size)
                 self._publish_frame_event(ts, size, force=True)
             info = await asyncio.to_thread(self.desktop.window_info, wid)
+            # A concurrent task may have switched back to browser mode while we awaited capture.
+            if self.mode != "desktop" or self.desktop_wid != wid:
+                return
             title = (info or {}).get("title") or (self.desktop_app or {}).get("name") or "Desktop App"
             page = self._desktop_page_obj(title)
             if page != self.state.get("page") or self.state.get("mode") != "desktop":
@@ -440,6 +463,25 @@ class Agent:
         else:
             mode = "fresh session"
         return f"{latency} ms · {mode}"
+
+    def _desktop_risk_label(self, action: dict) -> str:
+        """Flag destructive terminal typing / file deletions for the approval gate."""
+        app_key = str((self.desktop_app or {}).get("key") or "")
+        atype = str(action.get("type") or "").lower()
+        if app_key in ("terminal", "codium", "vscodium", "text-editor") and atype == "type":
+            text = str(action.get("text") or "")
+            if re.search(
+                r"(?i)(\brm\s+-[a-z]*[rf]|\brm\s+--no-preserve-root|\bsudo\b|\bshutdown\b|\breboot\b|"
+                r"\bpoweroff\b|\bdd\s+if=|\bmkfs\b|\bchmod\s+-R\b|\bchown\s+-R\b|"
+                r"\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[a-z]*f|\bkillall\b|\bpkill\b|"
+                r">\s*/dev/sd|\bwipefs\b)",
+                text,
+            ):
+                return "type a destructive command"
+        if app_key == "files" and atype == "key":
+            if re.search(r"\b(delete|del|backspace)\b", str(action.get("key") or ""), re.I):
+                return "press Delete in Files"
+        return ""
 
     async def _run_desktop_task(self, goal: str, app_intent: dict, history: list[str],
                                 next_results: list[str], max_steps: int) -> bool:
@@ -502,7 +544,7 @@ class Agent:
             shot_path = self._save_shot(jpeg)
             self.set_state(step=step, status="thinking", action="", thought="")
             decision = await self.brain.decide(
-                goal, shot_path, width, height, info.get("url", ""), info.get("title", ""),
+                self._effective_goal(goal), shot_path, width, height, info.get("url", ""), info.get("title", ""),
                 history, LAB_BASE, dom_text="", new_results=next_results, desktop=True,
             )
             if self.cancel_requested:
@@ -515,6 +557,12 @@ class Agent:
                 self.set_state(thought=thought)
             if decision.get("done"):
                 summary = decision.get("summary") or "Done."
+                promise = f"{decision.get('thought') or ''} {summary}"
+                if not history and re.search(r"\b(i['’]ll|i will|i'm going to|i am going to|let me)\b", promise, re.I):
+                    self.log("warn", "Planner only announced an action — asking it to actually perform it.")
+                    next_results = ["You ended the task without taking any action. Perform the requested actions now; do not just announce them."]
+                    jpeg, info, dom, size = await self._desktop_observe(publish=True)
+                    continue
                 self._finish_task(summary, success=True, kind="done")
                 return True
             actions = decision.get("actions") or []
@@ -529,7 +577,22 @@ class Agent:
                 desc = Computer.describe_action(action)
                 self.set_state(status="acting", action=desc)
                 self.log("action", desc)
-                result = await asyncio.to_thread(self.desktop.execute_action, self.desktop_wid, action)
+                if str(action.get("type") or "").lower() in ("annotate", "overlay"):
+                    result = await self._handle_overlay_action(action, info, size, True)
+                else:
+                    risky_label = self._desktop_risk_label(action)
+                    if risky_label and self.state.get("approval_enabled"):
+                        self.set_state(status="waiting_approval", action=risky_label)
+                        approved = await self._request_approval(risky_label, action)
+                        if self.cancel_requested:
+                            raise BrainCancelled()
+                        if not approved:
+                            self._finish_task(f"Stopped before {risky_label} — waiting for your approval.",
+                                              success=False, kind="denied")
+                            return True
+                        self.log("approval", f"Approved: {risky_label}")
+                        self.set_state(pending=None, status="acting")
+                    result = await asyncio.to_thread(self.desktop.execute_action, self.desktop_wid, action)
                 self.log("result", result)
                 line = f"Step {step}: {desc} -> {result}"
                 history.append(line)
@@ -578,10 +641,16 @@ class Agent:
         if not text:
             return False, "Tell me what to do on the computer."
         if self.running:
-            return False, "Basejump is busy. Press Stop first, then try again."
+            if self.state.get("status") == "stopping":
+                return False, "Basejump is stopping…"
+            self.steers.append(text)
+            self.log("user", text, detail=(source + " · steer") if source != "steer" else "steer")
+            return True, "steered"
         self.cancel_requested = False
         self._finished = False
         self.running = True
+        self.steers = []
+        self._steers_used = 0
         self.current_goal = text
         self.log("user", text, detail=source)
         task_id = int(self.state.get("task_id", 0)) + 1
@@ -629,6 +698,10 @@ class Agent:
         else:
             self.log("done", summary)
         self.set_state(status="idle", action="", pending=None, thought="")
+        try:
+            SHOT_PATH.unlink(missing_ok=True)
+        except Exception:
+            pass
         if summary and self.state.get("tts_enabled") and kind not in ("stopped", "error"):
             self.bus.publish({"type": "speak", "text": summary})
 
@@ -804,6 +877,262 @@ class Agent:
         summary = f"{name} is not open." if "was not open" in msg else f"Closed {name}."
         self._finish_task(summary, success=True, kind="done")
 
+    # ---------- steering, overlay annotations, local utility commands ----------
+    _OVERLAY_COLORS = {
+        "red": "#ff6b76", "orange": "#ffa657", "yellow": "#ffd574", "amber": "#fbbf24",
+        "green": "#4ade9f", "emerald": "#34d399", "teal": "#2dd4bf", "cyan": "#67e8f9",
+        "blue": "#4f8dff", "sky": "#38bdf8", "indigo": "#818cf8", "purple": "#b794ff",
+        "violet": "#a78bfa", "pink": "#ff8ad8", "magenta": "#e879f9", "white": "#f3f7ff",
+        "black": "#0b1020", "gray": "#9ca3af", "grey": "#9ca3af", "slate": "#64748b",
+    }
+
+    def _parse_ui_color(self, raw: str) -> str | None:
+        s = re.sub(r"\s+", " ", str(raw or "").strip().lower())
+        s = re.sub(r"^(?:to|as)\s+", "", s).strip(" .!?\"'“”‘’")
+        s = re.sub(r"^(?:the\s+)?(?:color|colour)\s+", "", s).strip()
+        if s in self._OVERLAY_COLORS:
+            return self._OVERLAY_COLORS[s]
+        if re.fullmatch(r"#[0-9a-f]{3}(?:[0-9a-f]{3})?", s):
+            return s
+        return None
+
+    def _effective_goal(self, goal: str) -> str:
+        if not self.steers:
+            return goal
+        self._steers_used = len(self.steers)
+        lines = "\n".join(f"- {x}" for x in self.steers[-6:])
+        return (f"{goal}\n\nUSER STEERING / UPDATED INSTRUCTIONS (highest priority; adapt immediately "
+                f"and follow these over earlier steps):\n{lines}")
+
+    def _normalize_overlay_elements(self, action: dict) -> list[dict]:
+        raw_items = action.get("items") if isinstance(action.get("items"), list) else [action]
+        out: list[dict] = []
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            shape = str(it.get("shape") or it.get("kind") or "").strip().lower()
+            text = str(it.get("text") or "").strip()[:500]
+            if shape in ("ellipse",):
+                shape = "circle"
+            if shape in ("rect", "rectangle"):
+                shape = "box"
+            if shape in ("label", "banner", "caption"):
+                shape = "text"
+            if not shape:
+                shape = "text" if text else ""
+            if shape not in ("text", "circle", "box", "arrow", "line"):
+                continue
+            if shape == "text" and not text:
+                continue
+            el: dict = {"kind": shape}
+            if text:
+                el["text"] = text
+            color = str(it.get("color") or "").strip()
+            if re.fullmatch(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?", color):
+                el["color"] = color
+            for k in ("x", "y", "x1", "y1", "x2", "y2"):
+                if k in it:
+                    try:
+                        el[k] = float(it[k])
+                    except Exception:
+                        pass
+            for k in ("radius", "r", "w", "h", "width", "height", "size"):
+                if k in it:
+                    try:
+                        v = int(float(it[k]))
+                        if k == "r":
+                            el["radius"] = v
+                        elif k == "width":
+                            el["w"] = v
+                        elif k == "height":
+                            el["h"] = v
+                        else:
+                            el[k] = v
+                    except Exception:
+                        pass
+            if shape == "circle":
+                el["radius"] = max(8, min(600, int(el.get("radius", 48))))
+            elif shape == "box":
+                el.setdefault("w", 140)
+                el.setdefault("h", 52)
+            out.append(el)
+        return out
+
+    async def _clear_overlay(self):
+        if self._overlay_task is not None and not self._overlay_task.done():
+            self._overlay_task.cancel()
+        self._overlay_task = None
+        self._last_overlay_screen = []
+        self._last_overlay_until = 0.0
+        try:
+            await asyncio.to_thread(self.screen_overlay.clear)
+        except Exception:
+            pass
+        if self.state.get("overlay") is not None:
+            self.set_state(overlay=None)
+
+    async def _handle_overlay_action(self, action: dict, info: dict | None, size, desktop_mode: bool) -> str:
+        elements = self._normalize_overlay_elements(action)
+        if action.get("clear") and not elements:
+            await self._clear_overlay()
+            return "Cleared overlay."
+        if not elements:
+            return "Error: annotate needs text, a shape, or an items array."
+        if action.get("append") and isinstance(self.state.get("overlay"), dict):
+            old = self.state["overlay"].get("elements") or []
+            elements = [dict(e) for e in old] + elements
+        try:
+            duration_ms = int(action.get("duration_ms") or 8000)
+        except Exception:
+            duration_ms = 8000
+        duration_ms = max(1000, min(60000, duration_ms))
+        sw, sh = (int(size[0]), int(size[1])) if size else (self.frame_size or (1408, 777))
+        ox = oy = 0
+        try:
+            if desktop_mode:
+                win = self.desktop_window
+                if not win and self.desktop_wid:
+                    win = await asyncio.to_thread(self.desktop.window_info, self.desktop_wid)
+                if win:
+                    ox, oy = int(win.get("x") or 0), int(win.get("y") or 0)
+            else:
+                bw = await asyncio.to_thread(self.desktop.find_browser_window)
+                if bw:
+                    ox = int(bw.get("x") or 0) + max(0, (int(bw.get("w") or sw) - sw) // 2)
+                    oy = int(bw.get("y") or 0) + max(0, int(bw.get("h") or sh) - sh - 32)
+        except Exception:
+            ox = oy = 0
+        screen_elements: list[dict] = []
+        for el in elements:
+            se = dict(el)
+            for k in ("x", "x1", "x2"):
+                if k in se:
+                    se[k] = float(se[k]) + ox
+            for k in ("y", "y1", "y2"):
+                if k in se:
+                    se[k] = float(se[k]) + oy
+            screen_elements.append(se)
+        fg = self.state.get("overlay_fg") or "#eaf3ff"
+        bg = self.state.get("overlay_bg") or "#0b1020"
+        token = uuid.uuid4().hex[:8]
+        expires_at = time.time() + duration_ms / 1000.0
+        self._last_overlay_screen = screen_elements
+        self._last_overlay_until = expires_at
+        self.set_state(overlay={
+            "elements": elements, "fg": fg, "bg": bg,
+            "size": [sw, sh], "expires_at": expires_at, "token": token,
+        })
+        try:
+            await asyncio.to_thread(self.screen_overlay.show, screen_elements, fg, bg, duration_ms)
+        except Exception:
+            pass
+        if self._overlay_task is not None and not self._overlay_task.done():
+            self._overlay_task.cancel()
+
+        async def clear_later():
+            try:
+                await asyncio.sleep(duration_ms / 1000.0)
+                ov = self.state.get("overlay")
+                if isinstance(ov, dict) and ov.get("token") == token:
+                    self._last_overlay_screen = []
+                    self._last_overlay_until = 0.0
+                    self.set_state(overlay=None)
+                    try:
+                        await asyncio.to_thread(self.screen_overlay.clear)
+                    except Exception:
+                        pass
+            except asyncio.CancelledError:
+                pass
+
+        self._overlay_task = asyncio.create_task(clear_later())
+        first = elements[0]
+        label = first.get("text") or first.get("kind") or "annotation"
+        return f"Showed overlay: {str(label)[:80]}"
+
+    async def _local_utility(self, goal: str) -> bool:
+        g = re.sub(r"\s+", " ", str(goal or "").strip())
+        if not g:
+            return False
+        m = re.match(
+            r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:set|change|make)\s+(?:the\s+)?mouse\s+"
+            r"(?:speed|movement)(?:\s+(?:to|as))?\s+(?P<v>slow|slower|normal|medium|fast|faster)[.!?]*$",
+            g, re.I,
+        )
+        if m:
+            v = {"slower": "slow", "slow": "slow", "medium": "normal", "normal": "normal",
+                 "faster": "fast", "fast": "fast"}[m.group("v").lower()]
+            self.log("thought", f"Fast local path: set mouse speed to {v} (no model call).", detail="fast path")
+            self.log("action", f"set mouse speed {v}")
+            self.set_settings(mouse_speed=v)
+            self.log("result", f"Mouse speed is now {v}.")
+            self._finish_task(f"Mouse speed set to {v}.", success=True, kind="done")
+            return True
+        for pat, key in ((r"(?:background|bg)", "bg"), (r"(?:text|foreground|fg)", "fg"), (r"color", "fg")):
+            m = re.match(
+                rf"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:set|change|make)\s+(?:the\s+)?overlay\s+"
+                rf"{pat}(?:\s+(?:color|colour))?(?:\s+(?:to|as))?\s+(?P<color>.+?)[.!?]*$",
+                g, re.I,
+            )
+            if not m:
+                m = re.match(
+                    rf"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:set|change|make)\s+(?:the\s+)?(?:color|colour)\s+"
+                    rf"of\s+(?:the\s+)?overlay\s+{pat}(?:\s+(?:to|as))?\s+(?P<color>.+?)[.!?]*$",
+                    g, re.I,
+                )
+            if m:
+                color = self._parse_ui_color(m.group("color"))
+                if not color:
+                    continue
+                self.log("thought", f"Fast local path: set overlay {key} color (no model call).", detail="fast path")
+                self.log("action", f"set overlay {key} color {color}")
+                if key == "bg":
+                    self.set_settings(overlay_bg=color)
+                else:
+                    self.set_settings(overlay_fg=color)
+                ov = self.state.get("overlay")
+                if isinstance(ov, dict) and self._last_overlay_screen:
+                    ov = dict(ov)
+                    ov["fg"] = self.state.get("overlay_fg", ov.get("fg"))
+                    ov["bg"] = self.state.get("overlay_bg", ov.get("bg"))
+                    self.set_state(overlay=ov)
+                    rem = int((self._last_overlay_until - time.time()) * 1000)
+                    if rem > 300:
+                        try:
+                            await asyncio.to_thread(self.screen_overlay.show, self._last_overlay_screen,
+                                                    ov["fg"], ov["bg"], rem)
+                        except Exception:
+                            pass
+                self.log("result", f"Overlay {key} color is now {color}.")
+                self._finish_task(f"Overlay {key} color set to {color}.", success=True, kind="done")
+                return True
+        if re.match(r"^(?:please\s+)?(?:clear|hide|remove|close)\s+(?:the\s+)?overlay[.!?]*$", g, re.I):
+            self.log("thought", "Fast local path: clear overlay (no model call).", detail="fast path")
+            self.log("action", "clear overlay")
+            await self._clear_overlay()
+            self.log("result", "Cleared overlay.")
+            self._finish_task("Cleared overlay.", success=True, kind="done")
+            return True
+        m = re.match(r"^(?:please\s+)?overlay\s+(?P<text>.+?)[.!?]*$", g, re.I)
+        if not m:
+            m = re.match(
+                r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:show|display|write|put)\s+(?P<text>.+?)\s+"
+                r"(?:on|across|over)\s+(?:the\s+|my\s+)?screen[.!?]*$",
+                g, re.I,
+            )
+        if m:
+            text = str(m.group("text") or "").strip().strip("'\"“”‘’")
+            if text:
+                action = {"type": "annotate", "text": text, "duration_ms": 9000}
+                self.log("thought", "Fast local path: show text overlay (no model call).", detail="fast path")
+                self.log("action", Computer.describe_action(action))
+                info = self.state.get("page") or {}
+                result = await self._handle_overlay_action(action, info, self.frame_size or (1408, 777),
+                                                           self.mode == "desktop")
+                self.log("result", result)
+                self._finish_task("Shown on screen.", success=True, kind="done")
+                return True
+        return False
+
     def _is_browser_request(self, goal: str) -> bool:
         """Whether the goal clearly targets the browser/Lab rather than the active native app."""
         g = re.sub(r"\s+", " ", str(goal or "").strip())
@@ -831,6 +1160,8 @@ class Agent:
         max_steps = int(self.state.get("max_steps") or 20)
         current_task = asyncio.current_task()
         try:
+            if await self._local_utility(goal):
+                return
             # ---- pure close/quit native app goal ----
             close_intent = match_close_app_goal(goal)
             if close_intent is not None:
@@ -906,7 +1237,7 @@ class Agent:
                 shot_path = self._save_shot(jpeg)
                 self.set_state(step=step, status="thinking", action="", thought="")
                 decision = await self.brain.decide(
-                    goal, shot_path, width, height, info.get("url", ""), info.get("title", ""),
+                    self._effective_goal(goal), shot_path, width, height, info.get("url", ""), info.get("title", ""),
                     history, LAB_BASE, dom_text=dom, new_results=next_results,
                     tabs_text=self._tabs_text,
                 )
@@ -927,6 +1258,12 @@ class Agent:
                     self.set_state(thought=thought)
                 if decision.get("done"):
                     summary = decision.get("summary") or "Done."
+                    promise = f"{decision.get('thought') or ''} {summary}"
+                    if not history and re.search(r"\b(i['’]ll|i will|i'm going to|i am going to|let me)\b", promise, re.I):
+                        self.log("warn", "Planner only announced an action — asking it to actually perform it.")
+                        next_results = ["You ended the task without taking any action. Perform the requested actions now; do not just announce them."]
+                        jpeg, info, dom, size = await self._observe_for_planner(need_new_after_seq=self.computer.latest_shot_seq)
+                        continue
                     self._finish_task(summary, success=True, kind="done")
                     return
                 actions = decision.get("actions") or []
@@ -942,6 +1279,17 @@ class Agent:
                     if self.cancel_requested:
                         raise BrainCancelled()
                     desc = Computer.describe_action(action)
+                    if str(action.get("type") or "").lower() in ("annotate", "overlay"):
+                        self.set_state(status="acting", action=desc)
+                        self.log("action", desc)
+                        result = await self._handle_overlay_action(action, info, size, False)
+                        self.log("result", result)
+                        line = f"Step {step}: {desc} -> {result}"
+                        history.append(line)
+                        if len(history) > 24:
+                            history[:] = history[-24:]
+                        next_results.append(line)
+                        continue
                     ok = await self._run_one_action(action, desc, step, history, next_results)
                     if not ok:
                         return
@@ -972,13 +1320,22 @@ class Agent:
                 self.log("error", f"{type(exc).__name__}: {msg}")
                 self._finish_task(f"I hit an error: {msg}", success=False, kind="error")
         finally:
+            leftover = []
+            if len(self.steers) > self._steers_used:
+                leftover = self.steers[self._steers_used:]
+                self._steers_used = len(self.steers)
             if self._task is current_task:
                 self._task = None
             if not self._finished:
                 self._finish_task("Task ended.", success=False, kind="error")
+            if leftover and not self.cancel_requested:
+                self.steers = []
+                self._steers_used = 0
+                asyncio.get_running_loop().create_task(self.submit_task("\n".join(leftover), source="steer"))
 
     # ---------- settings / reset ----------
-    def set_settings(self, approval_enabled=None, tts_enabled=None, max_steps=None):
+    def set_settings(self, approval_enabled=None, tts_enabled=None, max_steps=None,
+                     mouse_speed=None, overlay_bg=None, overlay_fg=None):
         changes = {}
         if approval_enabled is not None:
             changes["approval_enabled"] = bool(approval_enabled)
@@ -989,6 +1346,22 @@ class Agent:
                 changes["max_steps"] = max(1, min(60, int(max_steps)))
             except Exception:
                 pass
+        if mouse_speed is not None:
+            val = str(mouse_speed).strip().lower()
+            val = {"slower": "slow", "slow": "slow", "medium": "normal", "normal": "normal",
+                   "faster": "fast", "fast": "fast"}.get(val)
+            if val:
+                changes["mouse_speed"] = val
+                self.computer.mouse_speed = val
+                self.desktop.mouse_speed = val
+        if overlay_bg is not None:
+            c = self._parse_ui_color(str(overlay_bg))
+            if c:
+                changes["overlay_bg"] = c
+        if overlay_fg is not None:
+            c = self._parse_ui_color(str(overlay_fg))
+            if c:
+                changes["overlay_fg"] = c
         if changes:
             self.set_state(**changes)
         return self.snapshot()

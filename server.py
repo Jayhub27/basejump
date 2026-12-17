@@ -356,6 +356,10 @@ async def lifespan(app: FastAPI):
             await agent.brain.aclose()
         except Exception:
             pass
+        try:
+            agent.screen_overlay.stop()
+        except Exception:
+            pass
         await tts_worker._kill()
 
 
@@ -475,7 +479,8 @@ async def post_command(request: Request):
         await agent.stop()
         return JSONResponse({"ok": True, "result": "stopped", "message": "Stopped."})
     ok, msg = await agent.submit_task(text, source=source)
-    return JSONResponse({"ok": ok, "message": msg}, status_code=200 if ok else 409)
+    return JSONResponse({"ok": ok, "message": msg, "result": msg if msg in ("started", "steered") else ""},
+                        status_code=200 if ok else 409)
 
 
 @app.post("/api/stop")
@@ -497,13 +502,16 @@ async def post_approval(request: Request):
 async def post_settings(request: Request):
     body = await request.json()
     settings = {}
-    for key in ("approval_enabled", "tts_enabled", "max_steps"):
+    for key in ("approval_enabled", "tts_enabled", "max_steps", "mouse_speed", "overlay_bg", "overlay_fg"):
         if key in body:
             settings[key] = body[key]
     snap = agent.set_settings(
         approval_enabled=settings.get("approval_enabled"),
         tts_enabled=settings.get("tts_enabled"),
         max_steps=settings.get("max_steps"),
+        mouse_speed=settings.get("mouse_speed"),
+        overlay_bg=settings.get("overlay_bg"),
+        overlay_fg=settings.get("overlay_fg"),
     )
     return JSONResponse({"ok": True, "state": snap})
 

@@ -238,6 +238,8 @@ class Computer:
         self.context = None
         self.page = None
         self.lock = asyncio.Lock()
+        self.mouse_speed = "normal"
+        self._mouse_xy = None
         # ---- screencast / live frame stream ----
         self._frame_cb = None
         self._screencast_cdp = None
@@ -660,6 +662,16 @@ class Computer:
             return "list open tabs"
         if t == "wait":
             return f"wait {safe_int(action.get('ms'), 500)} ms"
+        if t in ("annotate", "overlay"):
+            txt = str(action.get("text") or "").strip()
+            shp = str(action.get("shape") or "").strip()
+            if shp and txt:
+                return f'annotate {shp}: "{txt[:60]}"'
+            if txt:
+                return f'annotate "{txt[:60]}"'
+            if shp:
+                return f"annotate {shp}"
+            return "annotate overlay"
         return f"{t} {str(action)[:60]}"
 
     # ---------- browser tabs ----------
@@ -976,6 +988,21 @@ class Computer:
                 return False
             await asyncio.sleep(max(0.015, interval_ms / 1000.0))
 
+    async def _move_mouse(self, page, x: int, y: int):
+        """Slow mode animates the CDP pointer in visible steps so hover/focus changes are trackable."""
+        if str(getattr(self, "mouse_speed", "normal")).lower() != "slow":
+            return
+        start = self._mouse_xy
+        if start is None:
+            start = (max(0, x - 150), max(0, y - 85))
+        sx, sy = start
+        steps = 16
+        for i in range(1, steps + 1):
+            await page.mouse.move(sx + (x - sx) * i / steps, sy + (y - sy) * i / steps)
+            if i < steps:
+                await asyncio.sleep(0.018)
+        self._mouse_xy = (x, y)
+
     async def execute(self, action: dict, step: int = 0) -> str:
         """Execute one action with condition-based DOM settling (no long fixed sleeps)."""
         atype = str(action.get("type") or "").lower()
@@ -987,28 +1014,44 @@ class Computer:
             try:
                 page = await self._ensure_locked()
                 if atype == "click":
-                    await page.mouse.click(safe_int(action.get("x")), safe_int(action.get("y")), button=str(action.get("button") or "left"))
+                    cx, cy = safe_int(action.get("x")), safe_int(action.get("y"))
+                    await self._move_mouse(page, cx, cy)
+                    await page.mouse.click(cx, cy, button=str(action.get("button") or "left"))
+                    self._mouse_xy = (cx, cy)
                     ms = await self._settle(page, 20, 45, 350)
-                    result = f"Clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                    result = f"Clicked at ({cx}, {cy})."
                 elif atype == "double_click":
-                    await page.mouse.dblclick(safe_int(action.get("x")), safe_int(action.get("y")))
+                    cx, cy = safe_int(action.get("x")), safe_int(action.get("y"))
+                    await self._move_mouse(page, cx, cy)
+                    await page.mouse.dblclick(cx, cy)
+                    self._mouse_xy = (cx, cy)
                     ms = await self._settle(page, 20, 45, 350)
-                    result = f"Double-clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                    result = f"Double-clicked at ({cx}, {cy})."
                 elif atype == "right_click":
-                    await page.mouse.click(safe_int(action.get("x")), safe_int(action.get("y")), button="right")
+                    cx, cy = safe_int(action.get("x")), safe_int(action.get("y"))
+                    await self._move_mouse(page, cx, cy)
+                    await page.mouse.click(cx, cy, button="right")
+                    self._mouse_xy = (cx, cy)
                     ms = await self._settle(page, 20, 40, 300)
-                    result = f"Right-clicked at ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                    result = f"Right-clicked at ({cx}, {cy})."
                 elif atype == "move":
-                    await page.mouse.move(safe_int(action.get("x")), safe_int(action.get("y")), steps=4)
+                    cx, cy = safe_int(action.get("x")), safe_int(action.get("y"))
+                    await self._move_mouse(page, cx, cy)
+                    if str(getattr(self, "mouse_speed", "normal")).lower() != "slow":
+                        await page.mouse.move(cx, cy, steps=4 if str(getattr(self, "mouse_speed", "normal")).lower() == "normal" else 1)
+                    self._mouse_xy = (cx, cy)
                     ms = await self._settle(page, 15, 30, 160)
-                    result = f"Moved mouse to ({safe_int(action.get('x'))}, {safe_int(action.get('y'))})."
+                    result = f"Moved mouse to ({cx}, {cy})."
                 elif atype == "drag":
                     x1, y1 = safe_int(action.get("x1")), safe_int(action.get("y1"))
                     x2, y2 = safe_int(action.get("x2")), safe_int(action.get("y2"))
-                    await page.mouse.move(x1, y1)
+                    await self._move_mouse(page, x1, y1)
+                    if str(getattr(self, "mouse_speed", "normal")).lower() != "slow":
+                        await page.mouse.move(x1, y1)
                     await page.mouse.down()
                     await page.mouse.move(x2, y2, steps=16)
                     await page.mouse.up()
+                    self._mouse_xy = (x2, y2)
                     ms = await self._settle(page, 25, 50, 360)
                     result = f"Dragged from ({x1}, {y1}) to ({x2}, {y2})."
                 elif atype == "scroll":

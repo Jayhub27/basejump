@@ -27,6 +27,14 @@
         <input type="checkbox" id="tts-toggle" checked />
         <span>Speak replies</span>
       </label>
+      <label class="toggle" title="How fast the cursor moves while Basejump works (slow lets you follow clicks)">
+        <span>Mouse</span>
+        <select id="mouse-speed">
+          <option value="slow">Slow</option>
+          <option value="normal" selected>Normal</option>
+          <option value="fast">Fast</option>
+        </select>
+      </label>
     </div>
   </header>
 
@@ -67,6 +75,7 @@
             <small>CDP 127.0.0.1:9223</small>
           </div>
           <div id="action-layer" class="action-layer" aria-hidden="true"></div>
+          <svg id="mirror-annotations" class="mirror-annotations hidden" aria-hidden="true" preserveAspectRatio="xMidYMid meet"></svg>
           <div class="mirror-hint"><span>Real pixels · real clicks · controlled over CDP</span></div>
         </div>
         <div class="card-foot">
