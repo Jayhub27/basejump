@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
 # Launch Basejump: local server (127.0.0.1:4180) + real dedicated Brave window (CDP 127.0.0.1:9223).
 set -euo pipefail
-cd "$(dirname "$0")"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+# Optional local configuration written by install.sh / the user (never committed).
+if [ -f "$ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$ROOT/.env"
+  set +a
+fi
 export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.bun/bin:$PATH"
 export PORT="${PORT:-4180}"
 mkdir -p data logs
+PYTHON="$ROOT/.venv/bin/python"
+if [ ! -x "$PYTHON" ] || ! "$PYTHON" -c 'import fastapi, uvicorn' >/dev/null 2>&1; then
+  PYTHON="python3"
+fi
 
 if curl -sf --max-time 1 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
   echo "Basejump is already running at http://127.0.0.1:${PORT}"
 else
   ./scripts/ensure_brave.sh
-  setsid env PATH="$PATH" PORT="$PORT" python3 server.py > logs/server.log 2>&1 < /dev/null &
+  setsid env PATH="$PATH" PORT="$PORT" "$PYTHON" server.py > logs/server.log 2>&1 < /dev/null &
   echo $! > logs/server.pid
   ready=0
   for _ in $(seq 1 120); do

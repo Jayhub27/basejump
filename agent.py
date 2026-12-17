@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import subprocess
+import sys
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -1156,6 +1159,95 @@ class Agent:
                 return True
         return False
 
+    # ---------- local app integrations (TOS Analyzer dashboard) ----------
+    def _tos_dir(self) -> Path:
+        raw = os.environ.get("TOS_ANALYZER_DIR")
+        if raw:
+            return Path(raw).expanduser()
+        d = Path.home() / "Documents" / "tos-analyzer"
+        if not (d / "desktop-app" / "main.py").is_file():
+            # fall back to the local desktop entry's Exec path if present
+            try:
+                desktop_file = Path.home() / ".local" / "share" / "applications" / "tos-analyzer.desktop"
+                text = desktop_file.read_text(errors="replace")
+                m = re.search(r"cd\s+([^\s&]+)\s+&&", text)
+                if m:
+                    cand = Path(m.group(1)).expanduser()
+                    if (cand / "desktop-app" / "main.py").is_file():
+                        return cand
+            except Exception:
+                pass
+        return d
+
+    def _tos_port(self, tos_dir: Path) -> int:
+        try:
+            cfg = json.loads((tos_dir / "config.json").read_text())
+            port = int(cfg.get("port", 8000))
+            if 1 <= port <= 65535:
+                return port
+        except Exception:
+            pass
+        return 8000
+
+    def _tos_goal_kind(self, goal: str) -> str | None:
+        g = re.sub(r"\s+", " ", str(goal or "").strip())
+        if not re.search(r"\b(?:tos|toss)[\s-]*analyzer\b", g, re.I):
+            return None
+        if re.match(
+            r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start|show(?:\s+me)?|go\s+to|focus|switch\s+to)\s+"
+            r"(?:the\s+|my\s+)?(?:tos|toss)[\s-]*analyzer(?:\s+(?:app|application|dashboard|window|website|web\s*app))?[.!?]*$",
+            g, re.I,
+        ):
+            return "open"
+        return "task"
+
+    async def _ensure_tos_analyzer(self) -> tuple[bool, str, str]:
+        """Start TOS Analyzer's local server if needed; return (ok, dashboard_url, message)."""
+        tos_dir = self._tos_dir()
+        main_py = tos_dir / "desktop-app" / "main.py"
+        if not main_py.is_file():
+            return False, "", f"TOS Analyzer project was not found at {tos_dir} (desktop-app/main.py missing)."
+        port = self._tos_port(tos_dir)
+        url = f"http://127.0.0.1:{port}"
+        health = url + "/api/health"
+
+        def healthy() -> bool:
+            try:
+                with urllib.request.urlopen(health, timeout=1.2) as r:
+                    return 200 <= int(getattr(r, "status", 200)) < 300
+            except Exception:
+                return False
+
+        if await asyncio.to_thread(healthy):
+            return True, url, "already running"
+        log_path = Path("/tmp/tos-analyzer.log")
+        try:
+            logf = open(log_path, "ab")
+        except Exception:
+            logf = subprocess.DEVNULL
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.Popen,
+                [sys.executable, str(main_py), "--no-gui"],
+                cwd=str(tos_dir), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except Exception as exc:
+            return False, "", f"Could not start TOS Analyzer: {str(exc)[:160]}"
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if await asyncio.to_thread(healthy):
+                return True, url, f"started pid {proc.pid}"
+            if proc.poll() is not None:
+                break
+            await asyncio.sleep(0.35)
+        tail = ""
+        try:
+            tail = log_path.read_text(errors="replace")[-240:].replace("\n", " ")
+        except Exception:
+            pass
+        return False, "", f"TOS Analyzer server did not start on {url}. {tail}".strip()
+
     def _is_browser_request(self, goal: str) -> bool:
         """Whether the goal clearly targets the browser/Lab rather than the active native app."""
         g = re.sub(r"\s+", " ", str(goal or "").strip())
@@ -1190,9 +1282,11 @@ class Agent:
             if close_intent is not None:
                 await self._run_close_app(close_intent)
                 return
+            # TOS Analyzer is a local web dashboard; open it in the controlled Brave window.
+            tos_kind = self._tos_goal_kind(goal)
             # ---- native desktop app goals (Files, Terminal, Text Editor, Calculator, ...) ----
-            app_intent = match_app_goal(goal)
-            browser_request = self._is_browser_request(goal)
+            app_intent = None if tos_kind else match_app_goal(goal)
+            browser_request = True if tos_kind else self._is_browser_request(goal)
             if app_intent is None and not browser_request:
                 # Stay in the active native app for follow-up requests (e.g. "write a hello world script"
                 # after opening VSCodium), instead of snapping back to the Lab browser page.
@@ -1223,6 +1317,36 @@ class Agent:
                 self.set_state(mode="browser")
             await self.ensure_screencast()
             self.brain.begin_task(goal)
+            tos_prepped = None
+            if tos_kind:
+                ok, tos_url, tos_msg = await self._ensure_tos_analyzer()
+                if not ok:
+                    self.log("error", tos_msg)
+                    self._finish_task(tos_msg, success=False, kind="error")
+                    return
+                is_open = tos_kind == "open"
+                self.log(
+                    "thought",
+                    "Fast local path: open TOS Analyzer dashboard in Basejump Computer (no model call)." if is_open
+                    else "Opening the TOS Analyzer dashboard in Basejump Computer for this task.",
+                    detail="fast path" if is_open else "tos",
+                )
+                self.log("action", f"open {tos_url}")
+                try:
+                    result = await asyncio.wait_for(
+                        self.computer.execute({"type": "navigate", "url": tos_url}, step=0), timeout=25.0
+                    )
+                except asyncio.TimeoutError:
+                    result = f"Error: opening {tos_url} timed out."
+                self.log("result", result)
+                if tos_msg:
+                    self.log("system", f"TOS Analyzer server: {tos_msg}.")
+                jpeg, info, dom, size = await self._observe_for_planner(force_direct=True)
+                if is_open:
+                    self.log("result", f'TOS Analyzer dashboard is open: "{info.get("title") or "TOS Analyzer"}" ({tos_url}).')
+                    self._finish_task(f"Opened TOS Analyzer at {tos_url}.", success=True, kind="done")
+                    return
+                tos_prepped = (jpeg, info, dom, size)
 
             # Pure "open browser / Brave" command: bring the real browser window forward.
             if OPEN_BROWSER_RE.match(re.sub(r"\s+", " ", goal.strip())):
@@ -1240,8 +1364,10 @@ class Agent:
                 return
 
             # ---- local reflex layer: instant deterministic routes / curated Lab macros ----
-            fast_plan = plan_fast_task(goal, LAB_BASE)
-            if fast_plan:
+            fast_plan = None if tos_kind else plan_fast_task(goal, LAB_BASE)
+            if tos_prepped is not None:
+                jpeg, info, dom, size = tos_prepped
+            elif fast_plan:
                 t0 = time.perf_counter()
                 self.log("thought", f"Fast local path: {fast_plan.get('name')} (no model call).", detail="fast path")
                 status = await self._execute_fast_plan(fast_plan, 1, history, next_results)
@@ -1249,7 +1375,6 @@ class Agent:
                     return
                 # fallback: continue with the vision planner from the live page state
                 jpeg, info, dom, size = await self._observe_for_planner(force_direct=was_desktop)
-
             else:
                 jpeg, info, dom, size = await self._observe_for_planner(force_direct=was_desktop)
 

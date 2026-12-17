@@ -1,0 +1,11 @@
+# Basejump runtime Python dependencies
+fastapi>=0.104.1
+uvicorn>=0.24.0
+python-multipart>=0.0.6
+playwright>=1.40.0
+Pillow>=10.0.0
+httpx>=0.25.0,<1.0
+
+# Optional local voice/TTS dependencies are installed separately (see README/install.sh):
+#   piper-tts + voice model in PIPER_PY / PIPER_MODEL; CrispASR binary + model in CRISPASR_BIN / COHERE_MODEL.
+# Optional screen overlay needs system packages: python3-gi, gir1.2-gtk-3.0, python3-cairo, libxfixes3.

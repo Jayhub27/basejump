@@ -44,7 +44,20 @@ Compared against [OpenAI's "Meet Skydive" article](https://openai.com/index/meet
 
 A ~1m36s narrated video tutorial with real footage is in [`docs/tutorial/skydive-linux-tutorial.mp4`](docs/tutorial/skydive-linux-tutorial.mp4), with the full script/timeline in [`docs/tutorial/tutorial-script.md`](docs/tutorial/tutorial-script.md). It was recorded under the earlier Skydive Linux title, before the realtime upgrades below; the interaction model is the same, now faster.
 
-## Launch
+## Install & launch
+
+### One-command setup (Ubuntu 24.04 tested)
+
+```bash
+git clone https://github.com/Jayhub27/basejump.git
+cd basejump
+./install.sh --with-system   # adds missing system packages, creates .venv, installs Python deps, checks browser/OpenCode/voice, adds app-menu shortcut
+./start.sh
+```
+
+`./install.sh` without `--with-system` sets up the Python environment and shortcuts but only prints missing system packages. `--check` verifies prerequisites without changing anything, and `--no-desktop` skips the app-menu launcher. The installer writes a `~/.local/share/applications/basejump.desktop` entry (Basejump icon from `public/static/icon.svg`) so you can launch the console from the app menu. Local config (for example `BRAVE_BIN=...` or voice model paths) can be placed in `.env` (gitignored; `start.sh` loads it).
+
+### Manual launch
 
 ```bash
 cd ~/Documents/skydive-linux
@@ -58,11 +71,15 @@ What `start.sh` does:
 
 `./stop.sh` stops the server and the dedicated Brave window. On startup the backend resets Basejump Computer to exactly one tab on the Lab home page and attaches the screencast.
 
+### Local app integration: TOS Analyzer
+
+Basejump also knows the local **TOS Analyzer** project (`~/Documents/tos-analyzer`, overridable with `TOS_ANALYZER_DIR`). Saying `open TOS Analyzer` (or `open toss analyzer`) starts its local FastAPI server if needed (`python3 desktop-app/main.py --no-gui`, default port 8000) and opens the dashboard **inside the Basejump Computer Brave window** — never the user's normal browser. Follow-up goals such as `In TOS Analyzer, open the Models browser and tell me which models are available` use the same browser planner/DOM map. Dashboard navigation and Models/History panels were verified; heavy local-LLM clause analysis depends on TOS Analyzer's own llama-cpp/Ollama model and CPU speed. Local `.desktop` apps under `~/.local/share/applications`, `/usr/local/share/applications` and Flatpak export dirs are discovered too.
+
 ### Host requirements
 
 Developed and tested on Ubuntu 24.04 with GNOME 46 (Wayland) and the Brave snap on a 2-vCPU CPU-only VM. To run it on another Linux machine you need:
 
-- Python 3 with `fastapi`, `uvicorn`, `python-multipart`, `playwright` (Python package), `Pillow`, `httpx` and `numpy`
+- Python 3 with `fastapi`, `uvicorn`, `python-multipart`, `playwright` (Python package), `Pillow` and `httpx` (see `requirements.txt` / `./install.sh`)
 - Optional but recommended for the on-screen overlay: PyGObject (`gi`, GTK 3.0), `pycairo` and `libXfixes` (console mirror annotations work without them)
 - Brave (or Chromium-compatible browser) reachable through `BRAVE_BIN`; `scripts/ensure_brave.sh` launches it with a dedicated profile and CDP on port 9223
 - `ffmpeg` for legacy/other audio formats and WebM uploads (override with `FFMPEG`; defaults to `~/.local/bin/ffmpeg`)

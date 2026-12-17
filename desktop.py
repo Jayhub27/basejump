@@ -184,7 +184,14 @@ def _desktop_entries() -> dict[str, dict]:
     if _DESKTOP_ENTRY_CACHE is not None:
         return _DESKTOP_ENTRY_CACHE
     entries: dict[str, dict] = {}
-    dirs = [Path("/usr/share/applications"), Path("/var/lib/snapd/desktop/applications")]
+    dirs = [
+        Path("/usr/share/applications"),
+        Path("/usr/local/share/applications"),
+        Path("/var/lib/snapd/desktop/applications"),
+        Path("/var/lib/flatpak/exports/share/applications"),
+        Path.home() / ".local" / "share" / "flatpak" / "exports" / "share" / "applications",
+        Path.home() / ".local" / "share" / "applications",
+    ]
     for d in dirs:
         if not d.is_dir():
             continue
