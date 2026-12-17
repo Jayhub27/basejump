@@ -323,7 +323,17 @@ class Computer:
             self._pw = self.browser = self.context = self.page = None
         self._reset_stream_refs()
         self._pw = await async_playwright().start()
-        self.browser = await self._pw.chromium.connect_over_cdp(CDP_URL, timeout=15000)
+        try:
+            self.browser = await self._pw.chromium.connect_over_cdp(CDP_URL, timeout=8000)
+        except Exception:
+            # Never leak a Playwright driver process when the browser is unresponsive.
+            try:
+                await asyncio.wait_for(self._pw.stop(), timeout=2)
+            except Exception:
+                pass
+            self._pw = self.browser = self.context = self.page = None
+            self._reset_stream_refs()
+            raise
         if not self.browser.contexts:
             raise RuntimeError("Brave is connected but has no browser context")
         self.context = self.browser.contexts[0]

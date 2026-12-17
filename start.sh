@@ -13,7 +13,7 @@ else
   setsid env PATH="$PATH" PORT="$PORT" python3 server.py > logs/server.log 2>&1 < /dev/null &
   echo $! > logs/server.pid
   ready=0
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 120); do
     if curl -sf --max-time 1 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then ready=1; break; fi
     sleep 0.25
   done

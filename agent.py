@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 from brain import Brain, BrainCancelled, BrainError
-from computer import Computer, LAB_BASE, format_dom_map, format_tabs
+from computer import Computer, LAB_BASE, format_dom_map, format_tabs, normalize_url
 from desktop import Desktop, find_app_spec, infer_app_goal, match_app_goal, match_close_app_goal
 from fastpath import plan_fast_task
 from screen_overlay import ScreenOverlay
@@ -258,6 +258,10 @@ class Agent:
     # ---------- startup ----------
     async def startup(self):
         try:
+            await asyncio.to_thread(self.screen_overlay.start)
+        except Exception:
+            pass
+        try:
             await self.computer.connect()
             snap = await self.computer.observe()
             info = {"url": snap.get("url") or "", "title": snap.get("title") or ""}
@@ -267,10 +271,6 @@ class Agent:
         except Exception as exc:
             msg = str(exc).splitlines()[0][:120] if str(exc) else exc.__class__.__name__
             self.log("warn", f"Waiting for the Basejump Computer browser ({msg}). Is the Brave window running on port 9223?")
-        try:
-            await asyncio.to_thread(self.screen_overlay.start)
-        except Exception:
-            pass
         asyncio.create_task(self._startup_frame())
 
     async def _startup_frame(self):
@@ -287,7 +287,8 @@ class Agent:
                         await self.computer.connect()
                         info = await self.computer.page_info()
                     except Exception:
-                        info = {"url": "", "title": ""}
+                        self.log("warn", "Could not reconnect to Basejump Computer; server stays up. Try a task or restart Brave.")
+                        return
                 else:
                     info = await self.computer.prepare_home()
                 self.set_state(page={"url": info.get("url", ""), "title": info.get("title", "")})
@@ -732,9 +733,32 @@ class Agent:
                 return False
             self.log("approval", f"Approved: {label}")
             self.set_state(pending=None, status="acting")
+        atype = str(action.get("type") or "").lower()
+        # Never re-navigate to the page we are already on; it wastes time and can hang on heavy sites.
+        if atype == "navigate":
+            target = normalize_url(action.get("url", "")) or str(action.get("url") or "")
+            try:
+                cur = self.computer.page.url if self.computer.page is not None else ""
+            except Exception:
+                cur = ""
+            if target and cur and target.rstrip("/") == cur.rstrip("/"):
+                result = (f"Already on {cur} — navigate skipped. Do NOT choose navigate to this same URL again; "
+                          f"interact with the visible page (click a link/thumbnail, type in a field, search, scroll, or finish).")
+                self.log("action", desc)
+                self.log("warn", result)
+                line = f"Step {step}: {desc} -> {result}"
+                history.append(line)
+                if len(history) > 24:
+                    history[:] = history[-24:]
+                next_results.append(line)
+                return True
         self.set_state(status="acting", action=desc)
         self.log("action", desc)
-        result = await self.computer.execute(action, step=step)
+        action_timeout = 25.0 if atype == "navigate" else 12.0
+        try:
+            result = await asyncio.wait_for(self.computer.execute(action, step=step), timeout=action_timeout)
+        except asyncio.TimeoutError:
+            result = f"Error: {atype or 'action'} timed out after {int(action_timeout)}s."
         self.log("result", result)
         line = f"Step {step}: {desc} -> {result}"
         history.append(line)
