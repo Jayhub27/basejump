@@ -130,6 +130,15 @@ APPS: list[dict] = [
         "command": ["/snap/bin/obsidian", "--ozone-platform=x11"],
         "desktop_id": "obsidian_obsidian.desktop",
     },
+    {
+        "key": "app-center", "name": "App Center",
+        "aliases": ["app center", "appcenter", "app store", "software center", "software store",
+                    "ubuntu software", "snap store"],
+        "class_hints": ["snap-store"],
+        "command": ["/usr/bin/snap", "run", "--shell", "snap-store", "-c",
+                    "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb exec /snap/snap-store/current/bin/snap-store"],
+        "desktop_id": "snap-store_snap-store.desktop",
+    },
 ]
 
 
@@ -216,6 +225,16 @@ def _desktop_entries() -> dict[str, dict]:
                 tokens = ["/usr/bin/gnome-terminal", "--app-id=org.gnome.BasejumpTerm", "--window", "--"] + tokens
             hints = []
             base = Path(tokens[0]).name.lower() if tokens and "/" in tokens[0] else (tokens[0].lower() if tokens else "")
+            if tokens and str(tokens[0]).startswith("/snap/bin/"):
+                # Snap desktop-launch can force Wayland; run inside snap shell with X11 Gtk/Qt backends.
+                snap_name = Path(tokens[0]).name
+                applet = snap_name
+                args = tokens[1:]
+                inner = f"GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb exec /snap/{snap_name}/current/bin/{applet}"
+                if args:
+                    inner += " " + " ".join(shlex.quote(str(a)) for a in args)
+                tokens = ["/usr/bin/snap", "run", "--shell", snap_name, "-c", inner]
+                base = snap_name.lower()
             if base == "gnome-terminal":
                 hints = ["gnome-terminal"]
             elif base:

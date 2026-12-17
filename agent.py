@@ -518,7 +518,6 @@ class Agent:
                 t0 = time.perf_counter()
                 ok, err = await self._desktop_launch(app)
                 if not ok:
-                    self.log("error", f"Could not open {app['name']}: {err}")
                     self._finish_task(f"Could not open {app['name']}: {err}", success=False, kind="error")
                     return True
                 jpg, page, dom, size = await self._desktop_observe(publish=True)
@@ -531,7 +530,6 @@ class Agent:
             self.log("action", f'open app "{app["name"]}"')
             ok, err = await self._desktop_launch(app)
             if not ok:
-                self.log("error", f"Could not open {app['name']}: {err}")
                 self._finish_task(f"Could not open {app['name']}: {err}", success=False, kind="error")
                 return True
             self.log("result", f'Focused {app["name"]} window.')
