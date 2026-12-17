@@ -265,3 +265,12 @@ body.busy .suggest { pointer-events: none; }
 @keyframes rippleOut { 0% { transform: scale(.45); opacity: 1; } 70% { transform: scale(1.9); opacity: .75; } 100% { transform: scale(2.6); opacity: 0; } }
 .log-detail { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: rgba(255, 255, 255, .055); color: #7f92b5; font-size: 9.5px; font-weight: 540; white-space: nowrap; vertical-align: 1px; font-variant-numeric: tabular-nums; }
 .log-item.thought .log-detail { color: #a99ee0; background: rgba(167, 139, 250, .1); }
+
+/* ---------- browser tabs strip ---------- */
+.tabs-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 10px; overflow-x: auto; background: rgba(4, 8, 17, .34); border-bottom: 1px solid var(--line-soft); scrollbar-width: thin; }
+.tabs-bar.hidden { display: none !important; }
+.tab-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 220px; padding: 0 9px 0 4px; border-radius: 8px; border: 1px solid rgba(145, 170, 225, .12); background: rgba(255, 255, 255, .035); color: #8fa1c2; font-size: 10.5px; font-weight: 540; white-space: nowrap; flex: none; }
+.tab-chip.active { background: rgba(79, 141, 255, .17); border-color: rgba(110, 160, 255, .34); color: #eaf3ff; }
+.tab-idx { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 5px; background: rgba(255, 255, 255, .07); color: #9db5e3; font-size: 9px; font-weight: 700; flex: none; }
+.tab-chip.active .tab-idx { background: rgba(79, 141, 255, .35); color: #fff; }
+.tab-title { overflow: hidden; text-overflow: ellipsis; max-width: 170px; }

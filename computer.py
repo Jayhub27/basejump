@@ -201,6 +201,22 @@ def format_dom_map(snap: dict | None, limit: int = 44) -> str:
     return "\n".join(lines) + more
 
 
+def format_tabs(tabs: list[dict] | None) -> str:
+    """Compact numbered browser-tab list injected into planner prompts."""
+    tabs = tabs or []
+    if not tabs:
+        return "(one active tab)"
+    lines = []
+    for t in tabs[:12]:
+        title = str(t.get("title") or "").replace("\n", " ")[:64] or str(t.get("url") or "Untitled")
+        url = str(t.get("url") or "")[:140]
+        active = "  [ACTIVE]" if t.get("active") else ""
+        lines.append(f'- [tab {t.get("index")}] "{title}" — {url}{active}')
+    if len(tabs) > 12:
+        lines.append(f"(+{len(tabs) - 12} more tabs)")
+    return "\n".join(lines)
+
+
 class Computer:
     def __init__(self):
         self._pw = None
@@ -303,12 +319,12 @@ class Computer:
     # ---------- CDP screencast (real-time mirror + latest observation) ----------
     async def start_screencast(self) -> bool:
         async with self._screencast_lock:
-            if (self._screencast_running and self._screencast_cdp is not None
-                    and self._screencast_page is not None and not self._screencast_page.is_closed()):
-                return True
             async with self.lock:
                 try:
                     page = await self._ensure_locked()
+                    if (self._screencast_running and self._screencast_cdp is not None
+                            and self._screencast_page is page and not self._screencast_page.is_closed()):
+                        return True
                     old = self._screencast_cdp
                     if old is not None:
                         try:
@@ -324,7 +340,7 @@ class Computer:
                     self._screencast_page = page
 
                     def on_frame(params):
-                        self._on_screencast_frame(params)
+                        self._on_screencast_frame(params, cdp)
 
                     cdp.on("Page.screencastFrame", on_frame)
                     await cdp.send("Page.enable")
@@ -358,8 +374,10 @@ class Computer:
                 except Exception:
                     pass
 
-    def _on_screencast_frame(self, params: dict):
+    def _on_screencast_frame(self, params: dict, cdp=None):
         try:
+            if cdp is not None and cdp is not self._screencast_cdp:
+                return  # ignore late frames from a previous tab/target
             sid = params.get("sessionId")
             cdp = self._screencast_cdp
             if cdp is not None and sid is not None:
@@ -616,9 +634,275 @@ class Computer:
             return f"press {normalize_key(action.get('key', ''))}"
         if t == "navigate":
             return f"open {action.get('url', '')}"
+        if t == "new_tab":
+            return f"open new tab {action.get('url', '')}".strip()
+        if t == "switch_tab":
+            sel = action.get("index", action.get("tab", action.get("title") or action.get("url") or action.get("match") or ""))
+            return f"switch to tab {sel}"
+        if t == "close_tab":
+            sel = action.get("index", action.get("tab", action.get("title") or action.get("url") or action.get("match") or ""))
+            return f"close tab {sel}".strip()
+        if t == "list_tabs":
+            return "list open tabs"
         if t == "wait":
             return f"wait {safe_int(action.get('ms'), 500)} ms"
         return f"{t} {str(action)[:60]}"
+
+    # ---------- browser tabs ----------
+    def _tab_pages_locked(self) -> list:
+        if not self.context:
+            return []
+        out = []
+        for p in self.context.pages:
+            try:
+                if p.is_closed():
+                    continue
+                url = p.url or ""
+                if self._is_ui_page(p) or url.startswith("devtools://") or url.startswith("chrome-extension://"):
+                    continue
+                out.append(p)
+            except Exception:
+                continue
+        return out
+
+    async def _tab_title(self, page) -> str:
+        title = ""
+        try:
+            title = await asyncio.wait_for(page.title(), timeout=1.0)
+        except Exception:
+            title = ""
+        if not title:
+            try:
+                u = urlparse(page.url or "")
+                title = u.netloc or page.url or "New Tab"
+            except Exception:
+                title = "New Tab"
+        return title
+
+    async def list_tabs(self) -> list[dict]:
+        """Return the real tabs open in the controlled Brave window, numbered 1..N."""
+        async with self.lock:
+            await self._ensure_locked()
+            pages = self._tab_pages_locked()
+            tabs = []
+            for i, p in enumerate(pages, 1):
+                title = await self._tab_title(p)
+                tabs.append({
+                    "index": i, "title": title, "url": p.url or "",
+                    "active": p is self.page,
+                })
+            return tabs
+
+    async def _resolve_tab_locked(self, page, pages: list, action: dict):
+        """Resolve a tab by 1-based index or title/url substring. Returns (page, 1-based index, title)."""
+        raw_rel = None
+        for key in ("relative", "direction"):
+            if action.get(key):
+                raw_rel = str(action.get(key)).strip().lower()
+                break
+        if raw_rel:
+            if not pages:
+                return None, 0, ""
+            cur = pages.index(page) if page in pages else 0
+            if raw_rel in ("next", "forward", "right"):
+                idx0 = (cur + 1) % len(pages)
+            elif raw_rel in ("prev", "previous", "back", "left"):
+                idx0 = (cur - 1) % len(pages)
+            elif raw_rel in ("last", "final", "end"):
+                idx0 = len(pages) - 1
+            elif raw_rel in ("first", "start"):
+                idx0 = 0
+            else:
+                return None, 0, ""
+            tgt = pages[idx0]
+            return tgt, idx0 + 1, await self._tab_title(tgt)
+        raw_idx = None
+        for key in ("index", "tab", "tab_index", "number", "id"):
+            if key in action and action.get(key) not in (None, ""):
+                raw_idx = action.get(key)
+                break
+        if raw_idx is not None:
+            try:
+                idx = int(str(raw_idx).strip().lower().replace("#", "").replace("tab", "").strip())
+                if 1 <= idx <= len(pages):
+                    p = pages[idx - 1]
+                    return p, idx, await self._tab_title(p)
+                return None, 0, ""
+            except Exception:
+                pass
+        query = None
+        for key in ("title", "title_contains", "url", "url_contains", "match", "name", "query", "tab_title"):
+            val = action.get(key)
+            if val:
+                query = str(val).strip().lower()
+                break
+        if query:
+            q_bits = [q.strip() for q in query.split("|") if q.strip()] or [query]
+            for i, p in enumerate(pages, 1):
+                title = await self._tab_title(p)
+                hay = f"{title} {p.url or ''}".lower()
+                if any(q in hay for q in q_bits):
+                    return p, i, title
+            return None, 0, ""
+        # No selector: current active tab.
+        if page in pages:
+            return page, pages.index(page) + 1, await self._tab_title(page)
+        return None, 0, ""
+
+    async def _reset_obs_cdp_locked(self):
+        old = self._obs_cdp
+        self._obs_cdp = None
+        if old is not None:
+            try:
+                await asyncio.wait_for(old.detach(), timeout=1.0)
+            except Exception:
+                pass
+
+    async def _capture_active_for_stream(self):
+        """Push one fresh screenshot of the active tab to the mirror callback immediately."""
+        page = self.page
+        if page is None or page.is_closed():
+            return
+        try:
+            data = await asyncio.wait_for(page.screenshot(type="jpeg", quality=STREAM_QUALITY, timeout=10000), timeout=10)
+            jpeg = bytes(data)
+            if not jpeg:
+                return
+            ts = time.time()
+            try:
+                size = self.image_size(jpeg)
+            except Exception:
+                size = self.latest_shot_size
+            self.latest_shot = jpeg
+            self.latest_shot_ts = ts
+            self.latest_shot_size = size
+            self.latest_shot_seq += 1
+            self._frame_event.set()
+            cb = self._frame_cb
+            if cb is not None:
+                try:
+                    cb(jpeg, ts, size)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    async def _execute_tab_action(self, action: dict) -> str:
+        atype = str(action.get("type") or "").lower()
+        seq_before = self.latest_shot_seq
+        restart_needed = False
+        result = "Done."
+        async with self.lock:
+            try:
+                page = await self._ensure_locked()
+                pages = self._tab_pages_locked()
+                if not pages and page is not None:
+                    pages = [page]
+                if atype == "list_tabs":
+                    parts = []
+                    for i, p in enumerate(pages, 1):
+                        title = await self._tab_title(p)
+                        mark = " (active)" if p is self.page else ""
+                        parts.append(f'[{i}] "{title}" {p.url}{mark}')
+                    return "Open tabs: " + " | ".join(parts)
+                if atype == "new_tab":
+                    raw_url = str(action.get("url") or action.get("href") or "").strip()
+                    if raw_url:
+                        url = normalize_url(raw_url)
+                        if not url:
+                            return "Error: new_tab requires an http(s) URL."
+                    else:
+                        url = "about:blank"
+                    newpage = await self.context.new_page()
+                    try:
+                        if url == "about:blank":
+                            await newpage.goto(url, wait_until="domcontentloaded", timeout=10000)
+                        else:
+                            await newpage.goto(url, wait_until="domcontentloaded", timeout=30000)
+                        await self._settle(newpage, 40, 65, 800)
+                    except Exception as exc:
+                        msg = str(exc).splitlines()[0][:140] if str(exc) else exc.__class__.__name__
+                        # Keep the new tab open even if the URL failed, like a browser would.
+                    self.page = newpage
+                    await self._reset_obs_cdp_locked()
+                    try:
+                        await newpage.bring_to_front()
+                    except Exception:
+                        pass
+                    pages2 = self._tab_pages_locked()
+                    idx = pages2.index(newpage) + 1 if newpage in pages2 else len(pages2)
+                    title = await self._tab_title(newpage)
+                    restart_needed = True
+                    result = f'Opened new tab {idx}: "{title}" ({newpage.url}). {len(pages2)} tab(s) open.'
+                if atype == "switch_tab":
+                    target, idx, title = await self._resolve_tab_locked(page, pages, action)
+                    if target is None:
+                        summary = "; ".join(f'[{i}] {await self._tab_title(p)}' for i, p in enumerate(pages, 1))
+                        return f"Error: could not find that tab. Open tabs: {summary}"
+                    try:
+                        await target.bring_to_front()
+                    except Exception:
+                        pass
+                    self.page = target
+                    await self._reset_obs_cdp_locked()
+                    try:
+                        await self._settle(target, 15, 35, 220)
+                    except Exception:
+                        pass
+                    restart_needed = True
+                    result = f'Switched to tab {idx}: "{title}" ({target.url}).'
+                if atype == "close_tab":
+                    has_selector = any(k in action and action.get(k) not in (None, "") for k in ("index", "tab", "tab_index", "number", "id", "title", "title_contains", "url", "url_contains", "match", "name", "query"))
+                    target, idx, title = await self._resolve_tab_locked(page, pages, action)
+                    if target is None and not has_selector:
+                        target, idx, title = page, pages.index(page) + 1, await self._tab_title(page)
+                    if target is None:
+                        return "Error: could not find the tab to close."
+                    if len(pages) <= 1:
+                        return "Error: cannot close the only open tab."
+                    target_url = target.url or ""
+                    was_active = (target is self.page)
+                    remaining = [p for p in pages if p is not target]
+                    next_page = None
+                    if was_active:
+                        next_page = remaining[min(max(idx - 1, 0), len(remaining) - 1)]
+                    try:
+                        await target.close()
+                    except Exception as exc:
+                        msg = str(exc).splitlines()[0][:120] if str(exc) else "close failed"
+                        return f"Error closing tab {idx}: {msg}"
+                    if was_active:
+                        self.page = next_page
+                        await self._reset_obs_cdp_locked()
+                        try:
+                            if next_page is not None:
+                                await next_page.bring_to_front()
+                                await self._settle(next_page, 15, 35, 220)
+                        except Exception:
+                            pass
+                    pages2 = self._tab_pages_locked()
+                    if not pages2:
+                        self.page = await self.context.new_page()
+                    elif self.page not in pages2 or self.page.is_closed():
+                        self.page = pages2[0]
+                    active_title = await self._tab_title(self.page)
+                    restart_needed = True
+                    result = f'Closed tab {idx}: "{title}" ({target_url}). Active tab: "{active_title}" ({self.page.url}).'
+                if atype not in ("new_tab", "switch_tab", "close_tab"):
+                    return f"Error: unknown tab action '{atype}'."
+            except Exception as exc:
+                msg = str(exc).splitlines()[0][:180] if str(exc) else exc.__class__.__name__
+                return f"Error executing tab action {atype}: {msg}"
+        if restart_needed:
+            try:
+                await self.start_screencast()
+            except Exception:
+                pass
+            try:
+                await self._capture_active_for_stream()
+            except Exception:
+                pass
+        return result
 
     async def locate_selector(self, selector: str, text: str | None = None, exact: bool = False) -> dict | None:
         """Resolve a CSS selector (and optional label text) to a real clickable center."""
@@ -681,6 +965,8 @@ class Computer:
     async def execute(self, action: dict, step: int = 0) -> str:
         """Execute one action with condition-based DOM settling (no long fixed sleeps)."""
         atype = str(action.get("type") or "").lower()
+        if atype in ("list_tabs", "new_tab", "switch_tab", "close_tab"):
+            return await self._execute_tab_action(action)
         t0 = time.perf_counter()
         seq_at_start = self.latest_shot_seq
         async with self.lock:

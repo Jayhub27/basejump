@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 from brain import Brain, BrainCancelled, BrainError
-from computer import Computer, LAB_BASE, format_dom_map
+from computer import Computer, LAB_BASE, format_dom_map, format_tabs
 from desktop import Desktop, find_app_spec, match_app_goal
 from fastpath import plan_fast_task
 
@@ -91,6 +91,7 @@ class Agent:
         self.desktop_wid: int | None = None
         self._desktop_hash = ""
         self._desktop_refresh_busy = False
+        self._tabs_text = "(one active tab)"
         self.state = {
             "status": "idle",
             "goal": "",
@@ -103,6 +104,7 @@ class Agent:
             "tts_enabled": True,
             "pending": None,
             "page": {"url": "", "title": ""},
+            "tabs": [],
             "mode": "browser",
             "model": self.brain.model,
             "latency_ms": 0,
@@ -114,6 +116,7 @@ class Agent:
         s = dict(self.state)
         s["pending"] = dict(s["pending"]) if s.get("pending") else None
         s["page"] = dict(s.get("page") or {})
+        s["tabs"] = [dict(t) for t in (s.get("tabs") or [])]
         return s
 
     def set_state(self, **changes):
@@ -259,6 +262,7 @@ class Agent:
                 before = self.computer.latest_shot_seq
                 info = await self.computer.prepare_home()
                 self.set_state(page={"url": info.get("url", ""), "title": info.get("title", "")})
+                await self._refresh_tabs()
                 if not self.computer._screencast_running:
                     await self.computer.start_screencast()
                 jpeg, ts, seq, size = self.computer.latest_stream_frame()
@@ -274,6 +278,17 @@ class Agent:
             except Exception:
                 await asyncio.sleep(1.0)
 
+    async def _refresh_tabs(self) -> str:
+        """Sync the real Brave tab list into state and the next planner prompt."""
+        try:
+            tabs = await self.computer.list_tabs()
+        except Exception:
+            tabs = []
+        self._tabs_text = format_tabs(tabs)
+        if tabs != self.state.get("tabs"):
+            self.set_state(tabs=tabs)
+        return self._tabs_text
+
     # ---------- planner observation ----------
     async def _observe_for_planner(self, need_new_after_seq: int | None = None, force_direct: bool = False):
         """One DOM observation + latest real screencast frame (fallback screenshot only if needed)."""
@@ -281,6 +296,7 @@ class Agent:
         info = {"url": snap.get("url") or "", "title": snap.get("title") or ""}
         if info != self.state.get("page"):
             self.set_state(page=info)
+        await self._refresh_tabs()
         dom_text = format_dom_map(snap)
         if force_direct:
             jpeg = await self.computer.screenshot(quality=70)
@@ -616,7 +632,8 @@ class Agent:
     async def _resolve_fast_step(self, step: dict) -> list[dict] | None:
         t = str(step.get("type") or "")
         standard = {"click", "double_click", "right_click", "move", "drag", "scroll",
-                    "type", "key", "wait", "navigate", "go_back", "reload"}
+                    "type", "key", "wait", "navigate", "go_back", "reload",
+                    "new_tab", "switch_tab", "close_tab", "list_tabs"}
         if t in standard:
             return [dict(step)]
         if t == "click_selector":
@@ -670,7 +687,7 @@ class Agent:
                 ok = await self._run_one_action(action, desc, step, history, next_results)
                 if not ok:
                     return "stopped"
-                if next_results and " -> Error executing " in next_results[-1]:
+                if next_results and " -> Error" in next_results[-1]:
                     self.log("warn", "Fast path action failed — handing to the vision planner.")
                     return "fallback"
                 if not expected_nav and si < len(steps) - 1:
@@ -709,6 +726,7 @@ class Agent:
         info = {"url": snap.get("url") or "", "title": snap.get("title") or ""}
         if info != self.state.get("page"):
             self.set_state(page=info)
+        await self._refresh_tabs()
         summary_fn = plan.get("summary_fn")
         if callable(summary_fn):
             summary = str(summary_fn(vals))
@@ -779,6 +797,7 @@ class Agent:
                 decision = await self.brain.decide(
                     goal, shot_path, width, height, info.get("url", ""), info.get("title", ""),
                     history, LAB_BASE, dom_text=dom, new_results=next_results,
+                    tabs_text=self._tabs_text,
                 )
                 if self.cancel_requested:
                     raise BrainCancelled()
@@ -815,14 +834,15 @@ class Agent:
                     ok = await self._run_one_action(action, desc, step, history, next_results)
                     if not ok:
                         return
-                    # If a click opened a new URL, do not fire remaining old-page coordinates blindly.
+                    # If a click opened a new URL or the planner changed tabs, re-observe before continuing.
                     try:
                         cur_page = self.computer.page
                         cur_url = cur_page.url if cur_page is not None and not cur_page.is_closed() else batch_url
                     except Exception:
                         cur_url = batch_url
-                    if idx < planned - 1 and cur_url and batch_url and cur_url != batch_url:
-                        note = f"Page changed to {cur_url}; stopped the remaining {planned - idx - 1} planned action(s) to look first."
+                    is_tab_or_nav = str(action.get("type") or "").lower() in ("new_tab", "switch_tab", "close_tab", "navigate", "go_back", "reload")
+                    if idx < planned - 1 and ((cur_url and batch_url and cur_url != batch_url) or is_tab_or_nav):
+                        note = f"Stopped the remaining {planned - idx - 1} planned action(s) to look at the changed tab/page first."
                         self.log("warn", note)
                         next_results.append(note)
                         break
@@ -876,6 +896,7 @@ class Agent:
             seq_before = self.computer.latest_shot_seq
             info = await self.computer.prepare_home()
             self.set_state(page={"url": info.get("url", ""), "title": info.get("title", "")})
+            await self._refresh_tabs()
             self.log("system", "Opened the Skydive Lab home page.")
             try:
                 if not self.computer._screencast_running:

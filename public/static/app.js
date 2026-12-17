@@ -4,7 +4,7 @@
   const ICONS = { user: 'You', thought: '✦', action: '➤', result: '✓', done: '★', error: '!', warn: '!', approval: '◈', system: '●' };
   let appState = {
     status: 'idle', goal: '', task_id: 0, step: 0, thought: '', action: '',
-    approval_enabled: true, tts_enabled: true, pending: null, page: { url: '', title: '' }, latency_ms: 0, model: '',
+    approval_enabled: true, tts_enabled: true, pending: null, page: { url: '', title: '' }, tabs: [], mode: 'browser', latency_ms: 0, model: '',
   };
   let logs = [];
   let prevPendingKey = '';
@@ -79,6 +79,32 @@
     }
   }
 
+  function renderTabs() {
+    const bar = $('tabs-bar');
+    if (!bar) return;
+    const tabs = Array.isArray(appState.tabs) ? appState.tabs : [];
+    if (appState.mode === 'desktop' || !tabs.length) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      bar.dataset.sig = '';
+      return;
+    }
+    const sig = tabs.map(t => `${t.index}|${t.active ? 1 : 0}|${t.title || ''}|${t.url || ''}`).join('||');
+    if (bar.dataset.sig === sig) { bar.classList.remove('hidden'); return; }
+    bar.dataset.sig = sig;
+    bar.innerHTML = '';
+    tabs.forEach(t => {
+      const chip = document.createElement('div');
+      chip.className = 'tab-chip' + (t.active ? ' active' : '');
+      chip.title = t.url || '';
+      const idx = document.createElement('span'); idx.className = 'tab-idx'; idx.textContent = String(t.index || '');
+      const title = document.createElement('span'); title.className = 'tab-title'; title.textContent = t.title || t.url || 'Untitled tab';
+      chip.append(idx, title);
+      bar.appendChild(chip);
+    });
+    bar.classList.remove('hidden');
+  }
+
   function onStateChange(prevStatus) {
     const st = appState.status;
     $('approval-toggle').checked = !!appState.approval_enabled;
@@ -112,6 +138,7 @@
     const page = appState.page || {};
     const targetChip = $('target-chip');
     if (targetChip) targetChip.textContent = appState.mode === 'desktop' ? 'Native app · X11 desktop window' : 'Skydive Computer · real Brave window';
+    renderTabs();
     if ($('mirror-url')) $('mirror-url').textContent = page.url || 'connecting…';
     if ($('page-title')) $('page-title').textContent = page.title || 'Skydive Computer';
     if ($('page-url')) $('page-url').textContent = page.url || 'http://127.0.0.1:4180/lab/';

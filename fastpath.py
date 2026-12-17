@@ -211,6 +211,65 @@ def plan_fast_task(goal: str, lab_base: str) -> dict | None:
                 "summary_value": f"Opened {pretty}.",
             }
 
+    # Browser tab management (open / switch / close real tabs).
+    m = re.match(r"^(?:please\s+)?(?:open|create)\s+(?:a\s+|an\s+)?new\s+tab(?:\s+(?:with|to|at|showing|for|on|opening)\s+(?P<url>.+?))?[.!?]*$", g, re.I)
+    if m:
+        url = _unwrap_quotes((m.group("url") or "").strip())
+        if not url or not re.search(r"\b(and|then)\b", url, re.I):
+            step = {"type": "new_tab"}
+            if url:
+                step["url"] = url
+            return {"name": "new_tab", "steps": [step],
+                    "summary_value": f"Opened a new tab for {url}." if url else "Opened a new tab."}
+
+    ordinals = {
+        "first": 1, "1st": 1, "one": 1, "second": 2, "2nd": 2, "two": 2,
+        "third": 3, "3rd": 3, "three": 3, "fourth": 4, "4th": 4, "four": 4,
+        "fifth": 5, "5th": 5, "five": 5, "sixth": 6, "6th": 6, "six": 6,
+        "seventh": 7, "7th": 7, "seven": 7, "eighth": 8, "8th": 8, "eight": 8,
+        "ninth": 9, "9th": 9, "nine": 9, "tenth": 10, "10th": 10, "ten": 10,
+    }
+    rel_words = {"next": "next", "previous": "prev", "prev": "prev", "last": "last"}
+
+    m = re.match(r"^(?:please\s+)?(?:switch|go|change|move|jump)\s+(?:back\s+|over\s+)?to\s+(?P<spec>.+?)[.!?]*$", g, re.I)
+    if m:
+        spec = m.group("spec").strip().strip("'\"")
+        core = re.sub(r"\s+tab$", "", spec, flags=re.I).strip()
+        core = re.sub(r"^the\s+", "", core, flags=re.I).strip()
+        core = re.sub(r"^tab\s*#?\s*", "", core, flags=re.I).strip()
+        low = core.lower()
+        if low in ordinals:
+            return {"name": "switch_tab", "steps": [{"type": "switch_tab", "index": ordinals[low]}],
+                    "summary_value": f"Switched to tab {ordinals[low]}."}
+        if re.fullmatch(r"#?\d+", low):
+            idx = int(low.lstrip("#"))
+            if 1 <= idx <= 30:
+                return {"name": "switch_tab", "steps": [{"type": "switch_tab", "index": idx}],
+                        "summary_value": f"Switched to tab {idx}."}
+        if low in rel_words:
+            return {"name": "switch_tab", "steps": [{"type": "switch_tab", "relative": rel_words[low]}],
+                    "summary_value": f"Switched to the {core} tab."}
+        if core and len(core) <= 80 and re.search(r"\btab\b", g, re.I):
+            return {"name": "switch_tab", "steps": [{"type": "switch_tab", "title": core}],
+                    "summary_value": f"Switched to the {core} tab."}
+
+    m = re.match(r"^(?:please\s+)?close\s+(?:(?P<spec1>.+?)\s+tab|tab\s+(?P<spec2>.+?))[.!?]*$", g, re.I)
+    if m:
+        spec = (m.group("spec1") or m.group("spec2") or "").strip().strip("'\"")
+        core = re.sub(r"^the\s+", "", spec, flags=re.I).strip()
+        low = core.lower()
+        step = None
+        if low in ("current", "this", "active", "current browser", "this browser"):
+            step = {"type": "close_tab"}
+        elif low in ordinals:
+            step = {"type": "close_tab", "index": ordinals[low]}
+        elif re.fullmatch(r"#?\d+", low):
+            step = {"type": "close_tab", "index": int(low.lstrip("#"))}
+        elif core and len(core) <= 80:
+            step = {"type": "close_tab", "title": core}
+        if step:
+            return {"name": "close_tab", "steps": [step], "summary_value": "Closed the browser tab."}
+
     # Web search in the real browser.
     m = re.match(r"^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for|google)\s+(?P<q>.+?)[.!?]*$", g, re.I)
     if m and len(m.group("q").strip()) <= 300:
