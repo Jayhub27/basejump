@@ -19,7 +19,7 @@ from pathlib import Path
 
 from brain import Brain, BrainCancelled, BrainError
 from computer import Computer, LAB_BASE, format_dom_map, format_tabs
-from desktop import Desktop, find_app_spec, match_app_goal
+from desktop import Desktop, find_app_spec, infer_app_goal, match_app_goal
 from fastpath import plan_fast_task
 
 ROOT = Path(__file__).resolve().parent
@@ -336,6 +336,17 @@ class Agent:
     async def _desktop_capture(self, quality: int = 72, publish: bool = False):
         if not self.desktop_wid:
             return None, self._desktop_page_obj(), None
+        # Modal dialogs (Save As, Open, etc.) are separate X11 toplevels; follow the active one.
+        try:
+            resolved = await asyncio.to_thread(self.desktop.resolve_active_window, self.desktop_app or {}, self.desktop_wid)
+            if resolved and resolved != self.desktop_wid:
+                info = await asyncio.to_thread(self.desktop.window_info, resolved)
+                if info:
+                    self.desktop_wid = resolved
+                    self.desktop_window = info
+                    self._desktop_hash = ""
+        except Exception:
+            pass
         wid = self.desktop_wid
         try:
             jpg, w, h = await asyncio.to_thread(self.desktop.capture_window, wid, quality)
@@ -423,35 +434,53 @@ class Agent:
                                 next_results: list[str], max_steps: int) -> bool:
         """Open or focus a native desktop app and complete the goal via real X11 input."""
         app = app_intent["app"]
+        keep_current = bool(app_intent.get("keep_current"))
+        existing = None
+        if keep_current and self.desktop_wid:
+            try:
+                existing = await asyncio.to_thread(self.desktop.window_info, self.desktop_wid)
+            except Exception:
+                existing = None
+        if existing is None:
+            keep_current = False
         self.mode = "desktop"
         self.desktop_app = app
-        self.desktop_window = None
-        self.desktop_wid = None
         self._desktop_hash = ""
-        self.set_state(mode="desktop", step=0, thought="", action="")
-        if app_intent.get("pure_open"):
-            self.log("thought", f"Fast local path: open native app {app['name']} (no model call).", detail="fast path")
+        if keep_current:
+            self.desktop_window = existing
+            self._desktop_hash = ""
+            self.set_state(mode="desktop", step=0, thought="", action="",
+                           page=self._desktop_page_obj(existing.get("title") or app.get("name") or "Desktop App"))
+            await asyncio.to_thread(self.desktop.focus_window, existing["id"])
+            self.log("thought", f"Continuing in native app {app['name']}.", detail="desktop")
+            self.log("result", f'Using {app["name"]} window "{existing.get("title") or app.get("name")}".')
+        else:
+            self.desktop_window = None
+            self.desktop_wid = None
+            self.set_state(mode="desktop", step=0, thought="", action="")
+            if app_intent.get("pure_open"):
+                self.log("thought", f"Fast local path: open native app {app['name']} (no model call).", detail="fast path")
+                self.log("action", f'open app "{app["name"]}"')
+                t0 = time.perf_counter()
+                ok, err = await self._desktop_launch(app)
+                if not ok:
+                    self.log("error", f"Could not open {app['name']}: {err}")
+                    self._finish_task(f"Could not open {app['name']}: {err}", success=False, kind="error")
+                    return True
+                jpg, page, dom, size = await self._desktop_observe(publish=True)
+                self.log("result", f'Opened {app["name"]} window "{page["title"]}".',
+                         detail=f"{int((time.perf_counter() - t0) * 1000)} ms")
+                self._finish_task(f"Opened {app['name']}.", success=True, kind="done")
+                return True
+
+            self.log("thought", f"Opening native app {app['name']} for this task.", detail="desktop")
             self.log("action", f'open app "{app["name"]}"')
-            t0 = time.perf_counter()
             ok, err = await self._desktop_launch(app)
             if not ok:
                 self.log("error", f"Could not open {app['name']}: {err}")
                 self._finish_task(f"Could not open {app['name']}: {err}", success=False, kind="error")
                 return True
-            jpg, page, dom, size = await self._desktop_observe(publish=True)
-            self.log("result", f'Opened {app["name"]} window "{page["title"]}".',
-                     detail=f"{int((time.perf_counter() - t0) * 1000)} ms")
-            self._finish_task(f"Opened {app['name']}.", success=True, kind="done")
-            return True
-
-        self.log("thought", f"Opening native app {app['name']} for this task.", detail="desktop")
-        self.log("action", f'open app "{app["name"]}"')
-        ok, err = await self._desktop_launch(app)
-        if not ok:
-            self.log("error", f"Could not open {app['name']}: {err}")
-            self._finish_task(f"Could not open {app['name']}: {err}", success=False, kind="error")
-            return True
-        self.log("result", f'Focused {app["name"]} window.')
+            self.log("result", f'Focused {app["name"]} window.')
         self.brain.begin_task(goal)
         jpeg, info, dom, size = await self._desktop_observe(publish=True)
 
@@ -735,6 +764,27 @@ class Agent:
         self._finish_task(summary, success=True, kind="done")
         return "done"
 
+    def _is_browser_request(self, goal: str) -> bool:
+        """Whether the goal clearly targets the browser/Lab rather than the active native app."""
+        g = re.sub(r"\s+", " ", str(goal or "").strip())
+        if not g:
+            return False
+        if OPEN_BROWSER_RE.match(g):
+            return True
+        low = g.lower()
+        if re.search(r"https?://|\bwww\.", low):
+            return True
+        if re.search(r"\b(browser|brave|website|web page|webpage|web search|search the web|tab|url|bookmark)\b", low):
+            return True
+        plan = plan_fast_task(g, LAB_BASE)
+        if plan and plan.get("name") in ("open_url", "web_search", "new_tab", "switch_tab", "close_tab", "back", "reload", "lab_2048", "lab_mail"):
+            return True
+        if re.match(r"^(?:please\s+|can you\s+|could you\s+)?(?:open|go\s+to|go\s+to\s+the|visit|navigate\s+to|show\s+me)\s+", g, re.I):
+            # Unknown "open <thing>" targets are browser/navigation unless a native app is inferred.
+            if match_app_goal(g) is None and infer_app_goal(g) is None:
+                return True
+        return False
+
     async def _run_task(self, goal: str, task_id: int):
         history: list[str] = []
         next_results: list[str] = []
@@ -743,6 +793,22 @@ class Agent:
         try:
             # ---- native desktop app goals (Files, Terminal, Text Editor, Calculator, ...) ----
             app_intent = match_app_goal(goal)
+            browser_request = self._is_browser_request(goal)
+            if app_intent is None and not browser_request:
+                # Stay in the active native app for follow-up requests (e.g. "write a hello world script"
+                # after opening VSCodium), instead of snapping back to the Lab browser page.
+                if self.mode == "desktop" and self.desktop_wid and self.desktop_app:
+                    try:
+                        alive = await asyncio.to_thread(self.desktop.window_info, self.desktop_wid)
+                    except Exception:
+                        alive = None
+                    if alive is not None:
+                        app_intent = {"app": self.desktop_app, "pure_open": False, "phrase": "",
+                                      "keep_current": True}
+                if app_intent is None:
+                    inferred = infer_app_goal(goal)
+                    if inferred is not None:
+                        app_intent = {"app": inferred, "pure_open": False, "phrase": ""}
             if app_intent is not None:
                 handled = await self._run_desktop_task(goal, app_intent, history, next_results, max_steps)
                 if handled:

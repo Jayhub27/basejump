@@ -24,6 +24,17 @@ from PIL import Image
 
 RUNTIME_DIR = Path(f"/run/user/{os.getuid()}")
 
+# Xlib's default error handler exits the whole process on BadWindow (e.g. a dialog closes
+# between window discovery and capture). Install a no-op handler so transient races are safe.
+_XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+
+def _ignore_x_error(display, event):
+    return 0
+
+
+_IGNORE_X_ERROR = _XErrorHandler(_ignore_x_error)
+
 
 def _find_xauth() -> str:
     env_auth = os.environ.get("XAUTHORITY")
@@ -200,12 +211,21 @@ def _desktop_entries() -> dict[str, dict]:
             exe = tokens[0]
             if not ("/" in exe and Path(exe).exists()) and not shutil.which(exe, path=_DESKTOP_ENV.get("PATH")):
                 continue
+            terminal_flag = meta.get("Terminal", "").lower() == "true"
+            if terminal_flag and Path(exe).name not in ("gnome-terminal", "xterm", "kgx"):
+                tokens = ["/usr/bin/gnome-terminal", "--app-id=org.gnome.BasejumpTerm", "--window", "--"] + tokens
+            hints = []
+            base = Path(tokens[0]).name.lower() if tokens and "/" in tokens[0] else (tokens[0].lower() if tokens else "")
+            if base == "gnome-terminal":
+                hints = ["gnome-terminal"]
+            elif base:
+                hints = [base]
             key = "desktop-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
             entries[name.lower()] = {
                 "key": key,
                 "name": name,
                 "aliases": [name.lower()],
-                "class_hints": [],
+                "class_hints": hints,
                 "command": tokens,
                 "desktop_id": path.name,
             }
@@ -268,6 +288,31 @@ def match_app_goal(goal: str) -> dict | None:
             if spec:
                 remainder = (g[:generic.start()] + " " + g[generic.end():]).strip(" .,!?:;-")
                 return {"app": spec, "pure_open": not remainder, "phrase": generic.group(0)}
+    return None
+
+
+def infer_app_goal(goal: str) -> dict | None:
+    """Infer an appropriate native app for code/file/terminal goals with no explicit app name."""
+    g = re.sub(r"\s+", " ", str(goal or "").strip())
+    if not g:
+        return None
+    low = g.lower()
+    code = re.search(
+        r"\b(script|scripts|code|coding|program|function|class|source file|python|javascript|typescript|"
+        r"node(?:\.js)?|bash|shell script|html file|css file|json file|yaml|java|c\+\+|rust|ruby|php|sql|"
+        r"hello world|web app|automation)\b",
+        low,
+    )
+    run = re.search(r"\b(run|execute|compile|debug|terminal|shell|command line|cli)\b", low)
+    file_word = re.search(r"\b(file|text file|document|markdown)\b", low)
+    if code or run:
+        if run and not re.search(r"\b(vscode|vscodium|text editor|sublime|atom)\b", low):
+            return _ALIAS_TO_APP.get("terminal")
+        return _ALIAS_TO_APP.get("vscodium") or _ALIAS_TO_APP.get("codium") or _ALIAS_TO_APP.get("text-editor")
+    if file_word and re.search(r"\b(write|create|make|edit|save|open)\b", low):
+        if re.search(r"\b(document|letter|markdown)\b", low) and not re.search(r"\b(script|code|program)\b", low):
+            return _ALIAS_TO_APP.get("text-editor")
+        return _ALIAS_TO_APP.get("vscodium") or _ALIAS_TO_APP.get("text-editor")
     return None
 
 
@@ -365,6 +410,9 @@ class Desktop:
             self._x.XFetchName.restype = ctypes.c_int
             self._x.XFetchName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p)]
             self._x.XFree.argtypes = [ctypes.c_void_p]
+            self._x.XSetErrorHandler.restype = ctypes.c_void_p
+            self._x.XSetErrorHandler.argtypes = [_XErrorHandler]
+            self._x.XSetErrorHandler(_IGNORE_X_ERROR)
             self._x.XStringToKeysym.restype = ctypes.c_ulong
             self._x.XStringToKeysym.argtypes = [ctypes.c_char_p]
             self._x.XKeysymToKeycode.restype = ctypes.c_ubyte
@@ -478,19 +526,81 @@ class Desktop:
                 return w
         return None
 
-    def find_app_window(self, spec: dict) -> dict | None:
+    def _app_matches(self, spec: dict, w: dict) -> bool:
         hints = [h.lower() for h in spec.get("class_hints") or []]
-        rows = self.list_windows()
-        matched = []
-        for w in rows:
-            cls = (w.get("cls") or "").lower()
-            instance = (w.get("instance") or "").lower()
+        cls = (w.get("cls") or "").lower()
+        instance = (w.get("instance") or "").lower()
+        if any(h and (h in cls or h in instance) for h in hints):
+            return True
+        # Generic .desktop apps: fall back to the display name in the title/class.
+        name = re.sub(r"\s+", " ", str(spec.get("name") or "").strip().lower())
+        if len(name) >= 3:
+            name_h = name.replace(" ", "-")
             title = (w.get("title") or "").lower()
-            if any(h in cls or h in instance for h in hints):
-                matched.append(w)
-        if matched:
-            return max(matched, key=lambda r: r["w"] * r["h"])
-        return None
+            if name in title or name in instance or name in cls or name_h in cls or name_h in instance:
+                return True
+        return False
+
+    def window_stacking(self) -> list[int]:
+        """Managed client windows from bottom to top of the X11 stacking order."""
+        try:
+            out = subprocess.run(
+                ["xprop", "-root", "_NET_CLIENT_LIST_STACKING"], env=self.env,
+                capture_output=True, text=True, timeout=3,
+            ).stdout
+            if "#" in out:
+                return [int(tok.rstrip(","), 16) for tok in out.split("#", 1)[1].split() if tok.startswith("0x")]
+        except Exception:
+            pass
+        return []
+
+    def _window_meta(self, wid: int) -> dict:
+        """Read modal/dialog flags for a client window."""
+        meta = {"modal": False, "dialog": False, "transient_for": None}
+        try:
+            out = subprocess.run(
+                ["xprop", "-id", hex(wid), "_NET_WM_STATE", "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR"],
+                env=self.env, capture_output=True, text=True, timeout=3,
+            ).stdout
+            if "_NET_WM_STATE_MODAL" in out:
+                meta["modal"] = True
+            if "_NET_WM_WINDOW_TYPE_DIALOG" in out:
+                meta["dialog"] = True
+            m = re.search(r"WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)", out)
+            if m:
+                meta["transient_for"] = int(m.group(1), 16)
+        except Exception:
+            pass
+        return meta
+
+    def find_app_windows(self, spec: dict) -> list[dict]:
+        rows = [w for w in self.list_windows() if self._app_matches(spec, w)]
+        stack = self.window_stacking()
+        order = {wid: i for i, wid in enumerate(stack)}
+        # Topmost window first; dialogs/modals take precedence when they float above the app.
+        rows.sort(key=lambda r: (order.get(r["id"], -1), 1 if (self._window_meta(r["id"]).get("modal") or self._window_meta(r["id"]).get("dialog")) else 0, r["w"] * r["h"]), reverse=True)
+        return rows
+
+    def find_app_window(self, spec: dict) -> dict | None:
+        rows = self.find_app_windows(spec)
+        return rows[0] if rows else None
+
+    def resolve_active_window(self, spec: dict, current_wid: int | None) -> int | None:
+        """Follow modal dialogs/popups that open as separate top-level windows of the same app."""
+        rows = self.find_app_windows(spec)
+        if not rows:
+            return None
+        ids = [r["id"] for r in rows]
+        if current_wid in ids:
+            # If a higher window (dialog or new top-level) of this app is above the current one, follow it.
+            stack = self.window_stacking()
+            order = {wid: i for i, wid in enumerate(stack)}
+            cur_pos = order.get(current_wid, -1)
+            above = [r for r in rows if r["id"] != current_wid and order.get(r["id"], -1) > cur_pos]
+            if above:
+                return above[0]["id"]
+            return current_wid
+        return ids[0]
 
     # ---------- focus / launch ----------
     def focus_window(self, wid: int) -> bool:
@@ -513,7 +623,7 @@ class Desktop:
             except Exception:
                 return False
 
-    def launch_app(self, app: dict, timeout: float = 8.0) -> tuple[dict | None, str]:
+    def launch_app(self, app: dict, timeout: float = 12.0) -> tuple[dict | None, str]:
         """Open (or focus) a desktop app window. Returns (window, error_message)."""
         with self.lock:
             existing = self.find_app_window(app)
@@ -690,6 +800,8 @@ class Desktop:
             low = part.lower()
             if low in _KEY_ALIASES:
                 mapped.append(_KEY_ALIASES[low])
+            elif part in _UNSHIFTED_NAMES:
+                mapped.append(_UNSHIFTED_NAMES[part])
             elif len(part) == 1 and part.isalpha():
                 mapped.append(part.lower())
             else:
