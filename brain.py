@@ -23,45 +23,122 @@ import httpx
 DEFAULT_MODEL = "opencode-go/gpt-6-luna"
 DEFAULT_CODE_MODEL = "opencode-go/deepseek-v4.1-flash-fast"
 MODEL_CATALOG = [
-    {"id": "opencode-go/gpt-6-luna", "label": "GPT-6 Luna", "note": "Default · fast vision + computer use", "vision": True, "aliases": ["gpt6", "gpt-6", "luna"]},
-    {"id": "opencode-go/gpt-5.6-luna", "label": "GPT-5.6 Luna", "note": "Previous Luna model", "vision": True, "aliases": ["gpt5.6", "gpt-5.6"]},
-    {"id": "opencode-go/grok-4.7", "label": "Grok 4.7", "note": "Very fast multimodal", "vision": True, "aliases": ["grok"]},
-    {"id": "opencode-go/claude-haiku-5-5", "label": "Claude Haiku 5.5", "note": "Fast multimodal", "vision": True, "aliases": ["claude", "haiku"]},
-    {"id": "opencode-go/gemini-4-argon", "label": "Gemini 4 Argon", "note": "Multimodal (slower)", "vision": True, "aliases": ["gemini"]},
-    {"id": "opencode-go/qwen3.8-max", "label": "Qwen 3.8 Max", "note": "Strong reasoning + vision", "vision": True, "aliases": ["qwen"]},
-    {"id": "opencode-go/kimi-k3.1-pro", "label": "Kimi K3.1 Pro", "note": "Multimodal", "vision": True, "aliases": ["kimi"]},
-    {"id": "opencode-go/minimax-m4", "label": "MiniMax M4", "note": "Multimodal", "vision": True, "aliases": ["minimax"]},
-    {"id": "opencode-go/deepseek-v4-pro", "label": "DeepSeek V4 Pro", "note": "DeepSeek reasoning / coding", "vision": True, "aliases": ["deepseek pro", "deepseek-pro"]},
-    {"id": "opencode-go/deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash", "note": "Low-retention DeepSeek", "vision": True, "aliases": ["deepseek flash", "deepseek-flash"]},
-    {"id": "opencode-go/deepseek-v4.1-flash-fast", "label": "DeepSeek V4.1 Flash Fast", "note": "Fast DeepSeek · default for code", "vision": True, "aliases": ["deepseek", "deepseek fast", "deepseek-fast", "deepseek flash fast"]},
+    {'id': 'opencode-go/beam-contributor', 'label': 'Beam Contributor', 'note': 'Free text-only · requires training-data opt-in', 'vision': False, 'free': True, 'input_price': 0, 'output_price': 0, 'price_label': 'Free', 'price_short': 'Free', 'tier': 'Free', 'context': 1048576, 'aliases': ['beam'], 'cache_read_price': 0},
+    {'id': 'opencode-go/iceman-contributor-free', 'label': 'Iceman Contributor Free', 'note': 'Free text-only · requires training-data opt-in', 'vision': False, 'free': True, 'input_price': 0, 'output_price': 0, 'price_label': 'Free', 'price_short': 'Free', 'tier': 'Free', 'context': 262144, 'aliases': ['iceman'], 'cache_read_price': 0},
+    {'id': 'opencode-go/subq-savant-1.4-free', 'label': 'SubQ Savant 1.4 Free', 'note': 'Free · 4M-context vision reasoning', 'vision': True, 'free': True, 'input_price': 0, 'output_price': 0, 'price_label': 'Free', 'price_short': 'Free', 'tier': 'Free', 'context': 4194304, 'aliases': ['subq', 'savant', 'free'], 'cache_read_price': 0},
+    {'id': 'opencode-go/hy4-flash', 'label': 'Hy4 Flash', 'note': 'Cheapest paid · fast multimodal', 'vision': True, 'free': False, 'input_price': 0.07, 'output_price': 0.281, 'price_label': '$0.07 input / $0.281 output per 1M tokens', 'price_short': '$0.07/$0.281', 'tier': 'Low cost', 'context': 1048576, 'aliases': ['hy4 flash', 'hy4-flash', 'cheapest', 'cheap'], 'cache_read_price': 0.003},
+    {'id': 'opencode-go/muse-ember-1.1', 'label': 'Muse Ember 1.1', 'note': 'Low-cost vision reasoning', 'vision': True, 'free': False, 'input_price': 0.07, 'output_price': 0.35, 'price_label': '$0.07 input / $0.35 output per 1M tokens', 'price_short': '$0.07/$0.35', 'tier': 'Low cost', 'context': 1048576, 'aliases': ['muse', 'ember'], 'cache_read_price': 0.002},
+    {'id': 'opencode-go/claude-haiku-5-5', 'label': 'Claude Haiku 5.5', 'note': 'Fast multimodal', 'vision': True, 'free': False, 'input_price': 0.1, 'output_price': 0.5, 'price_label': '$0.1 input / $0.5 output per 1M tokens', 'price_short': '$0.1/$0.5', 'tier': 'Low cost', 'context': 1000000, 'aliases': ['claude', 'haiku'], 'cache_read_price': 0.01},
+    {'id': 'opencode-go/gpt-6-luna', 'label': 'GPT-6 Luna', 'note': 'Default · fast vision + computer use', 'vision': True, 'free': False, 'input_price': 0.1, 'output_price': 0.5, 'price_label': '$0.1 input / $0.5 output per 1M tokens', 'price_short': '$0.1/$0.5', 'tier': 'Low cost', 'context': 1050000, 'aliases': ['gpt6', 'gpt-6', 'luna'], 'cache_read_price': 0.01},
+    {'id': 'opencode-go/mimo-v2.6-flash', 'label': 'MiMo V2.6 Flash', 'note': 'Fast multimodal · audio/video input', 'vision': True, 'free': False, 'input_price': 0.14, 'output_price': 0.28, 'price_label': '$0.14 input / $0.28 output per 1M tokens', 'price_short': '$0.14/$0.28', 'tier': 'Low cost', 'context': 1048576, 'aliases': ['mimo', 'mimo flash'], 'cache_read_price': 0.0028},
+    {'id': 'opencode-go/qwen3.8-flash', 'label': 'Qwen3.8 Flash', 'note': 'Low-cost vision-language', 'vision': True, 'free': False, 'input_price': 0.15, 'output_price': 0.47, 'price_label': '$0.15 input / $0.47 output per 1M tokens', 'price_short': '$0.15/$0.47', 'tier': 'Low cost', 'context': 1000000, 'aliases': ['qwen flash', 'qwen3.8 flash'], 'cache_read_price': 0.016},
+    {'id': 'opencode-go/glm-5.3-flash', 'label': 'GLM-5.3 Flash', 'note': 'Low-cost multimodal coding/agent', 'vision': True, 'free': False, 'input_price': 0.15, 'output_price': 0.5, 'price_label': '$0.15 input / $0.5 output per 1M tokens', 'price_short': '$0.15/$0.5', 'tier': 'Low cost', 'context': 1000000, 'aliases': ['glm flash', 'glm5.3 flash'], 'cache_read_price': 0.03},
+    {'id': 'opencode-go/deepseek-v4.1-flash', 'label': 'DeepSeek V4.1 Flash', 'note': 'Low-retention DeepSeek vision (Dec 14 update)', 'vision': True, 'free': False, 'input_price': 0.15, 'output_price': 0.6, 'price_label': '$0.15 input / $0.6 output per 1M tokens', 'price_short': '$0.15/$0.6', 'tier': 'Low cost', 'context': 1000000, 'aliases': ['deepseek flash', 'deepseek-flash'], 'cache_read_price': 0.003, 'peak_note': '2× weekdays 01–04 & 06–10 UTC'},
+    {'id': 'opencode-go/minimax-m3.1-flash', 'label': 'MiniMax M3.1 Flash', 'note': 'Frontier multimodal coding · 1M context', 'vision': True, 'free': False, 'input_price': 0.15, 'output_price': 0.6, 'price_label': '$0.15 input / $0.6 output per 1M tokens', 'price_short': '$0.15/$0.6', 'tier': 'Low cost', 'context': 1000000, 'aliases': ['minimax flash'], 'cache_read_price': 0.015},
+    {'id': 'opencode-go/gpt-5.6-luna', 'label': 'GPT-5.6 Luna', 'note': 'Previous Luna model · vision', 'vision': True, 'free': False, 'input_price': 0.2, 'output_price': 1.2, 'price_label': '$0.2 input / $1.2 output per 1M tokens', 'price_short': '$0.2/$1.2', 'tier': 'Mid-range', 'context': 1050000, 'aliases': ['gpt5.6', 'gpt-5.6'], 'cache_read_price': 0.02},
+    {'id': 'opencode-go/deepseek-v4.1-flash-fast', 'label': 'DeepSeek V4.1 Flash Fast', 'note': 'Default for code · fast DeepSeek vision', 'vision': True, 'free': False, 'input_price': 0.3, 'output_price': 1.2, 'price_label': '$0.3 input / $1.2 output per 1M tokens', 'price_short': '$0.3/$1.2', 'tier': 'Mid-range', 'context': 1000000, 'aliases': ['deepseek', 'deepseek fast', 'deepseek-fast', 'deepseek flash fast'], 'cache_read_price': 0.006, 'peak_note': '2× weekdays 01–04 & 06–10 UTC'},
+    {'id': 'opencode-go/longcat-2.5', 'label': 'LongCat-2.5', 'note': 'Multimodal coding + long-horizon agents', 'vision': True, 'free': False, 'input_price': 0.3, 'output_price': 1.2, 'price_label': '$0.3 input / $1.2 output per 1M tokens', 'price_short': '$0.3/$1.2', 'tier': 'Mid-range', 'context': 1000000, 'aliases': ['longcat'], 'cache_read_price': 0.006},
+    {'id': 'opencode-go/minimax-m3', 'label': 'MiniMax-M3', 'note': 'Multimodal coding · long context', 'vision': True, 'free': False, 'input_price': 0.3, 'output_price': 1.2, 'price_label': '$0.3 input / $1.2 output per 1M tokens', 'price_short': '$0.3/$1.2', 'tier': 'Mid-range', 'context': 1000000, 'aliases': ['minimax m3'], 'cache_read_price': 0.06},
+    {'id': 'opencode-go/qwen3.7-plus', 'label': 'Qwen3.7 Plus', 'note': 'Multimodal reasoning + tool use', 'vision': True, 'free': False, 'input_price': 0.4, 'output_price': 1.6, 'price_label': '$0.4 input / $1.6 output per 1M tokens', 'price_short': '$0.4/$1.6', 'tier': 'Mid-range', 'context': 1000000, 'aliases': ['qwen plus', 'qwen3.7'], 'cache_read_price': 0.04},
+    {'id': 'opencode-go/mimo-v2.6-pro', 'label': 'MiMo V2.6 Pro', 'note': 'Stronger MiMo Pro · multimodal', 'vision': True, 'free': False, 'input_price': 0.435, 'output_price': 0.87, 'price_label': '$0.435 input / $0.87 output per 1M tokens', 'price_short': '$0.435/$0.87', 'tier': 'Mid-range', 'context': 1048576, 'aliases': ['mimo pro'], 'cache_read_price': 0.003625},
+    {'id': 'opencode-go/deepseek-v4-pro', 'label': 'DeepSeek V4 Pro', 'note': 'DeepSeek reasoning/coding (text-only)', 'vision': False, 'free': False, 'input_price': 0.66, 'output_price': 1.98, 'price_label': '$0.66 input / $1.98 output per 1M tokens', 'price_short': '$0.66/$1.98', 'tier': 'Mid-range', 'context': 1000000, 'aliases': ['deepseek pro', 'deepseek-pro'], 'cache_read_price': 0.022, 'peak_note': '2× weekdays 01–04 & 06–10 UTC'},
+    {'id': 'opencode-go/hy4', 'label': 'Hy4', 'note': 'Next-gen multimodal productivity', 'vision': True, 'free': False, 'input_price': 0.834, 'output_price': 2.501, 'price_label': '$0.834 input / $2.501 output per 1M tokens', 'price_short': '$0.834/$2.501', 'tier': 'Mid-range', 'context': 1048576, 'aliases': ['hy4'], 'cache_read_price': 0.042},
+    {'id': 'opencode-go/step-5', 'label': 'Step 5', 'note': 'StepFun flagship agentic coding · vision', 'vision': True, 'free': False, 'input_price': 1, 'output_price': 2.7, 'price_label': '$1 input / $2.7 output per 1M tokens', 'price_short': '$1/$2.7', 'tier': 'Mid-range', 'context': 1000000, 'aliases': ['step', 'stepfun'], 'cache_read_price': 0.1},
+    {'id': 'opencode-go/minimax-m4', 'label': 'MiniMax M4', 'note': 'MiniMax flagship multimodal', 'vision': True, 'free': False, 'input_price': 0.8, 'output_price': 3.1, 'price_label': '$0.8 input / $3.1 output per 1M tokens', 'price_short': '$0.8/$3.1', 'tier': 'Premium', 'context': 1000000, 'aliases': ['minimax'], 'cache_read_price': 0.05},
+    {'id': 'opencode-go/glm-5.3', 'label': 'GLM-5.3', 'note': 'Flagship GLM coding/agents (text-only)', 'vision': False, 'free': False, 'input_price': 1.4, 'output_price': 4.4, 'price_label': '$1.4 input / $4.4 output per 1M tokens', 'price_short': '$1.4/$4.4', 'tier': 'Premium', 'context': 1000000, 'aliases': [], 'cache_read_price': 0.26},
+    {'id': 'opencode-go/glm-5.4', 'label': 'GLM-5.4', 'note': 'Multimodal GLM flagship coding/agents', 'vision': True, 'free': False, 'input_price': 1.4, 'output_price': 4.4, 'price_label': '$1.4 input / $4.4 output per 1M tokens', 'price_short': '$1.4/$4.4', 'tier': 'Premium', 'context': 1000000, 'aliases': ['glm', 'glm 5.4'], 'cache_read_price': 0.26},
+    {'id': 'opencode-go/qwen4-max', 'label': 'Qwen4 Max', 'note': 'Flagship multimodal · frontend design/coding', 'vision': True, 'free': False, 'input_price': 1.5, 'output_price': 4.5, 'price_label': '$1.5 input / $4.5 output per 1M tokens', 'price_short': '$1.5/$4.5', 'tier': 'Premium', 'context': 1000000, 'aliases': ['qwen4', 'qwen 4'], 'cache_read_price': 0.075},
+    {'id': 'opencode-go/grok-4.7', 'label': 'Grok 4.7', 'note': 'Very fast frontier multimodal', 'vision': True, 'free': False, 'input_price': 2, 'output_price': 6, 'price_label': '$2 input / $6 output per 1M tokens', 'price_short': '$2/$6', 'tier': 'Premium', 'context': 500000, 'aliases': ['grok'], 'cache_read_price': 0.5},
+    {'id': 'opencode-go/qwen3.8-max', 'label': 'Qwen3.8 Max', 'note': '2.4T multimodal flagship', 'vision': True, 'free': False, 'input_price': 2, 'output_price': 6, 'price_label': '$2 input / $6 output per 1M tokens', 'price_short': '$2/$6', 'tier': 'Premium', 'context': 1000000, 'aliases': ['qwen', 'qwen max'], 'cache_read_price': 0.25},
+    {'id': 'opencode-go/kimi-k3.1-pro', 'label': 'Kimi K3.1 Pro', 'note': 'Multimodal Kimi · 1M context · reasoning', 'vision': True, 'free': False, 'input_price': 2, 'output_price': 10, 'price_label': '$2 input / $10 output per 1M tokens', 'price_short': '$2/$10', 'tier': 'Premium', 'context': 1048576, 'aliases': ['kimi', 'kimi pro'], 'cache_read_price': 0.2},
+    {'id': 'opencode-go/kimi-k3', 'label': 'Kimi K3', 'note': 'Multimodal Kimi · long-horizon thinking', 'vision': True, 'free': False, 'input_price': 3, 'output_price': 15, 'price_label': '$3 input / $15 output per 1M tokens', 'price_short': '$3/$15', 'tier': 'Premium', 'context': 1048576, 'aliases': ['kimi k3'], 'cache_read_price': 0.3},
+    {'id': 'opencode-go/gemini-4-argon', 'label': 'Gemini 4 Argon', 'note': 'Flagship reasoning + multimodal (slower)', 'vision': True, 'free': False, 'input_price': 4, 'output_price': 20, 'price_label': '$4 input / $20 output per 1M tokens', 'price_short': '$4/$20', 'tier': 'Premium', 'context': 1048576, 'aliases': ['gemini', 'argon'], 'cache_read_price': 0.2},
 ]
 
 
+MODEL_BY_ID = {m["id"]: m for m in MODEL_CATALOG}
+PRICE_TIER_ORDER = ["Free", "Low cost", "Mid-range", "Premium"]
+
+
+def _price_tier(inp: float, out: float) -> str:
+    if inp <= 0 and out <= 0:
+        return "Free"
+    if inp <= 0.2 and out <= 1.0:
+        return "Low cost"
+    if inp <= 1.0 and out <= 3.0:
+        return "Mid-range"
+    return "Premium"
+
+
+def _price_label(inp: float, out: float) -> str:
+    if inp <= 0 and out <= 0:
+        return "Free"
+    return f"${inp:g} input / ${out:g} output per 1M tokens"
+
+
+def _price_short(inp: float, out: float) -> str:
+    return "Free" if (inp <= 0 and out <= 0) else f"${inp:g}/${out:g}"
+
+
+def _catalog_sort_key(item: dict):
+    tier = item.get("tier") or "Premium"
+    try:
+        rank = PRICE_TIER_ORDER.index(tier)
+    except ValueError:
+        rank = len(PRICE_TIER_ORDER)
+    return (rank, float(item.get("input_price") or 0), float(item.get("output_price") or 0), str(item.get("label") or ""))
+
+
+def _norm_model_name(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().strip("'\"").lower()).replace("_", "-")
+
+
 def find_model_choice(query: str) -> str | None:
-    """Resolve a human-friendly model query to a catalog id (or passthrough provider/model)."""
-    q = re.sub(r"\s+", " ", str(query or "").strip().strip("'\"")).lower()
-    if not q:
+    """Resolve a human-friendly model query to a catalog id (or opencode-go passthrough)."""
+    raw = _norm_model_name(query)
+    if not raw:
         return None
-    q_clean = q.replace("opencode-go/", "").replace("_", "-")
+    if raw.startswith("opencode-go/"):
+        return raw
+    q = raw.replace("opencode-go/", "")
+    q_hyphen = q.replace(" ", "-")
     for item in MODEL_CATALOG:
         ident = item["id"].lower()
-        suffix = ident[len("opencode-go/"):]
-        label = item["label"].lower()
-        if q == ident or q_clean == suffix or q == label or q_clean == label.replace(" ", "-"):
+        suffix = ident[len("opencode-go/"):] if ident.startswith("opencode-go/") else ident
+        label = _norm_model_name(item["label"])
+        names = {
+            ident, suffix, label, label.replace(" ", "-"),
+            suffix.replace(" ", "-"), suffix.replace(".", "-"),
+            label.replace(".", "-"),
+        }
+        if q in names or q_hyphen in names or q.replace("-", " ") == label:
             return item["id"]
-        if q_clean in {a.lower() for a in item.get("aliases", [])}:
+        aliases = {_norm_model_name(a) for a in item.get("aliases", [])}
+        if q in aliases or q_hyphen in aliases:
             return item["id"]
     for item in MODEL_CATALOG:
-        label = item["label"].lower()
-        suffix = item["id"][len("opencode-go/"):].lower()
-        if q_clean and (q_clean == suffix.replace(" ", "-") or q_clean in suffix or q_clean == label):
+        label = _norm_model_name(item["label"])
+        suffix = item["id"].lower()
+        suffix = suffix[len("opencode-go/"):] if suffix.startswith("opencode-go/") else suffix
+        if q and (q_hyphen == suffix.replace(".", "-") or q in suffix or q == label):
             return item["id"]
-    if "/" in q and not q.startswith("opencode-go/"):
-        return None
-    if q.startswith("opencode-go/"):
-        return q
+    # Multi-word friendly fallback: "subq savant" or "grok 4" against label/id tokens.
+    tokens = [t for t in re.split(r"[\s/-]+", q) if t]
+    if tokens:
+        matches = []
+        for item in MODEL_CATALOG:
+            hay = (_norm_model_name(item["label"]) + " " + item["id"].lower()).replace("_", "-")
+            if all(tok in hay for tok in tokens):
+                matches.append(item["id"])
+        if len(matches) == 1:
+            return matches[0]
+    if "/" in raw:
+        return raw if raw.startswith("opencode-go/") else None
     return None
+
+
 GO_CHAT_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+GO_MODELS_URL = "https://opencode.ai/inference/go/openai/v1/models"
 AUTH_FILE = Path(os.environ.get("OPENCODE_AUTH_FILE") or (Path.home() / ".local/share/opencode/auth.json"))
 ALLOWED_ACTIONS = {
     "click", "double_click", "right_click", "move", "drag", "scroll",
@@ -658,6 +735,70 @@ class DirectGoClient:
             # Avoid paying a failing network round-trip on every step; retry direct later.
             self.unavailable_until = time.monotonic() + (120.0 if ("HTTP 401" in self.last_error or "HTTP 403" in self.last_error) else 15.0)
             raise
+
+
+async def refresh_model_catalog(timeout: float = 6.0) -> bool:
+    """Refresh the catalog's live prices/capabilities from OpenCode Go /models.
+
+    Keeps curated labels, notes and aliases for known models; adds new chat models and
+    updates prices/vision flags. Returns False and leaves the static catalog untouched on failure.
+    """
+    key = DirectGoClient._load_key()
+    if not key:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(GO_MODELS_URL, headers={"Authorization": f"Bearer {key}"})
+            if resp.status_code != 200:
+                return False
+            data = resp.json()
+        existing = {m["id"]: m for m in MODEL_CATALOG}
+        entries = []
+        for item in data.get("data") or []:
+            modalities = item.get("modalities") or {}
+            if modalities.get("output") != ["text"]:
+                continue
+            mid = str(item.get("id") or "").strip()
+            if not mid:
+                continue
+            ident = mid if mid.startswith("opencode-go/") else "opencode-go/" + mid
+            cost_text = (item.get("cost") or {}).get("text") or {}
+            inp = cost_text.get("input") or {}
+            out = cost_text.get("output") or {}
+            inp_p = float(inp.get("price") or 0)
+            out_p = float(out.get("price") or 0)
+            prev = existing.get(ident) or {}
+            free = inp_p <= 0 and out_p <= 0
+            vision = any(str(x).startswith("image") for x in (modalities.get("input") or []))
+            entry = {
+                "id": ident,
+                "label": prev.get("label") or item.get("name") or mid,
+                "note": prev.get("note") or (item.get("description") or "")[:110],
+                "vision": vision,
+                "free": free,
+                "input_price": inp_p,
+                "output_price": out_p,
+                "price_label": _price_label(inp_p, out_p),
+                "price_short": _price_short(inp_p, out_p),
+                "tier": _price_tier(inp_p, out_p),
+                "context": (item.get("limit") or {}).get("context"),
+                "aliases": prev.get("aliases") or [],
+            }
+            cache_read = (inp.get("cache") or {}).get("read")
+            if cache_read is not None:
+                entry["cache_read_price"] = cache_read
+            if (item.get("cost") or {}).get("multipliers"):
+                entry["peak_note"] = prev.get("peak_note") or "2× weekdays 01–04 & 06–10 UTC"
+            entries.append(entry)
+        if not entries:
+            return False
+        entries.sort(key=_catalog_sort_key)
+        MODEL_CATALOG[:] = entries
+        MODEL_BY_ID.clear()
+        MODEL_BY_ID.update({m["id"]: m for m in MODEL_CATALOG})
+        return True
+    except Exception:
+        return False
 
 
 class Brain:

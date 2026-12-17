@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from agent import Agent, STREAM_FPS
-from brain import MODEL_CATALOG
+from brain import MODEL_CATALOG, refresh_model_catalog
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
@@ -345,6 +345,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(run_in_threadpool(ensure_crisp))
     # Warm the Piper voice worker in the background (resident, no per-reply model load).
     asyncio.create_task(tts_worker.warm())
+    # Refresh model catalog prices/capabilities from OpenCode Go in the background (falls back to static catalog).
+    asyncio.create_task(refresh_model_catalog())
     try:
         yield
     finally:
@@ -453,7 +455,12 @@ async def stream_stats():
 
 @app.get("/api/models")
 async def get_models():
-    return JSONResponse({"models": MODEL_CATALOG}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({
+        "models": MODEL_CATALOG,
+        "currency": "USD",
+        "price_unit": "per 1M tokens",
+        "source": "OpenCode Go model catalog",
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/state")

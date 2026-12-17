@@ -275,6 +275,8 @@ body.busy .suggest { pointer-events: none; }
 .model-picker .dot { width: 6px; height: 6px; border-radius: 50%; background: #55e3a2; box-shadow: 0 0 7px rgba(85, 227, 162, .9); flex: none; }
 .model-picker.code-picker .dot { background: #c4b5fd; box-shadow: 0 0 7px rgba(196, 181, 253, .8); }
 .picker-label { font-size: 9px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: #8395b8; }
-.model-picker select { height: 21px; max-width: 150px; border: none; outline: none; background: transparent; color: #d6e3fa; font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
+.model-picker select { height: 21px; max-width: 205px; border: none; outline: none; background: transparent; color: #d6e3fa; font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
 .model-picker select option { background: #0c1222; color: #e9f0ff; }
 @media (max-width: 1180px) { .picker-label { display: none; } .model-picker { padding-left: 8px; } }
+
+.model-picker select optgroup { background: #0c1222; color: #8ea1c6; font-style: normal; font-weight: 700; font-size: 10px; }

@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 import uuid
 from pathlib import Path
 
-from brain import Brain, BrainCancelled, BrainError, find_model_choice
+from brain import Brain, BrainCancelled, BrainError, find_model_choice, MODEL_BY_ID
 from computer import Computer, LAB_BASE, format_dom_map, format_tabs, normalize_url
 from desktop import Desktop, find_app_spec, find_desktop_app, find_mentioned_apps, infer_app_goal, match_app_goal, match_close_app_goal
 from fastpath import plan_fast_task
@@ -1230,7 +1230,7 @@ class Agent:
             (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:switch|change|set)\s+(?:the\s+)?(?:code|coding)\s+model(?:\s+(?:to|as))?\s+(?P<m>.+?)[.!?]*$", "code"),
             (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:use|set|switch|change)\s+(?:the\s+)?(?P<m>.+?)\s+(?:for|as)\s+(?:coding|code)(?:\s+(?:model|tasks?))?[.!?]*$", "code"),
             (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:switch|change|set)\s+(?:the\s+)?(?:vision\s+|planner\s+|agent\s+|ai\s+|main\s+)?model(?:\s+(?:to|as))?\s+(?P<m>.+?)[.!?]*$", "planner"),
-            (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:use|switch\s+to|switch\s+model\s+to|change\s+model\s+to)\s+(?P<m>gpt[-\w.]*|luna|grok[-\w.]*|claude[-\w.]*|gemini[-\w.]*|qwen[-\w.]*|kimi[-\w.]*|minimax[-\w.]*|deepseek(?:[-\w.]*)?|opencode-go/\S+)(?:\s+(?:as|for)\s+(?:the\s+)?(?:planner|vision|agent|main)\s+model)?[.!?]*$", "planner"),
+            (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:use|switch\s+to|switch\s+model\s+to|change\s+model\s+to|set\s+model\s+to)\s+(?P<m>.+?)(?:\s+(?:as|for)\s+(?:the\s+)?(?:planner|vision|agent|main)\s+model)?[.!?]*$", "planner"),
         ]
         for pat, kind in model_patterns:
             mm = re.match(pat, g, re.I)
@@ -1245,8 +1245,11 @@ class Agent:
                 self.set_settings(code_model=choice)
             else:
                 self.set_settings(model=choice)
-            self.log("result", f"{'Code' if kind == 'code' else 'Planner'} model is now {choice}.")
-            self._finish_task(f"{'Code' if kind == 'code' else 'Planner'} model set to {choice.split('/')[-1]}.", success=True, kind="done")
+            info = MODEL_BY_ID.get(choice) or {}
+            price = info.get("price_short") or ""
+            price_txt = " (Free)" if price == "Free" else (f" (${price[1:]} per 1M)" if price.startswith("$") else "")
+            self.log("result", f"{'Code' if kind == 'code' else 'Planner'} model is now {choice}{price_txt}.")
+            self._finish_task(f"{'Code' if kind == 'code' else 'Planner'} model set to {info.get('label') or choice.split('/')[-1]}.", success=True, kind="done")
             return True
         m = re.match(
             r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:set|change|make)\s+(?:the\s+)?mouse\s+"
@@ -1958,13 +1961,20 @@ class Agent:
             c = self._parse_ui_color(str(overlay_fg))
             if c:
                 changes["overlay_fg"] = c
+        def price_suffix(model_id: str) -> str:
+            info = MODEL_BY_ID.get(model_id) or {}
+            short = info.get("price_short")
+            if not short:
+                return ""
+            return " (Free)" if short == "Free" else f" (${short[1:]} per 1M)" if short.startswith("$") else f" ({short})"
+
         if model is not None:
             try:
                 chosen = find_model_choice(str(model)) or (str(model).strip() if "/" in str(model) else None)
                 if chosen:
                     raw = self.brain.set_model(chosen)
                     changes["model"] = raw
-                    self.log("system", f"Vision planner model switched to {raw}.")
+                    self.log("system", f"Vision planner model switched to {raw}{price_suffix(raw)}.")
             except Exception as exc:
                 self.log("warn", f"Could not switch planner model: {str(exc)[:120]}")
         if code_model is not None:
@@ -1973,7 +1983,7 @@ class Agent:
                 if chosen:
                     raw = self.brain.set_code_model(chosen)
                     changes["code_model"] = raw
-                    self.log("system", f"Code model switched to {raw}.")
+                    self.log("system", f"Code model switched to {raw}{price_suffix(raw)}.")
             except Exception as exc:
                 self.log("warn", f"Could not switch code model: {str(exc)[:120]}")
         if changes:

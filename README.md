@@ -78,7 +78,16 @@ The console top bar has two live model selectors (OpenCode Go):
 - **Brain** — vision planning + browser/native app control (default **GPT-6 Luna**)
 - **Code** — webpage/clone generation + script/program coding tasks (default **DeepSeek V4.1 Flash Fast**)
 
-Switching takes effect immediately on the next model call (no restart or dropped tabs). The catalog is served by `GET /api/models`; `POST /api/settings` accepts `{"model":"opencode-go/grok-4.7"}` or `{"code_model":"opencode-go/deepseek-v4-pro"}`; `/api/health` reports the active `model`, `direct_model` and `code_model`. Available entries include GPT-6 Luna, GPT-5.6 Luna, Grok 4.7, Claude Haiku 5.5, Gemini 4 Argon, Qwen 3.8 Max, Kimi K3.1 Pro, MiniMax M4, DeepSeek V4 Pro, DeepSeek V4.1 Flash and DeepSeek V4.1 Flash Fast. You can also say/type `use grok`, `switch model to claude`, `use deepseek for coding`, or `set code model to deepseek pro`. Defaults can be set with `SKYDIVE_MODEL` and `SKYDIVE_CODE_MODEL` in `.env`.
+Switching takes effect immediately on the next model call (no restart or dropped tabs). The catalog is served by `GET /api/models`; `POST /api/settings` accepts `{"model":"opencode-go/grok-4.7"}` or `{"code_model":"opencode-go/deepseek-v4-pro"}`; `/api/health` reports the active `model`, `direct_model` and `code_model`.
+
+**Pricing-aware catalog (30 OpenCode Go chat models, USD per 1M tokens):** both selectors group models into **Free**, **Low cost**, **Mid-range** and **Premium**, sort cheapest first within each group, and show `label · $input/$output` in each option (hover for full price, context window, notes and peak-pricing warnings). `/api/models` exposes `input_price`, `output_price`, `price_label`, `price_short`, `tier`, `free`, `vision`, `context` and `cache_read_price`; prices/capabilities are refreshed from the live OpenCode Go `/models` endpoint at startup with this catalog as fallback. The **Brain** selector includes only the 26 vision-capable models; **Code** includes all 30 (including text-only DeepSeek V4 Pro and GLM-5.3).
+
+- **Free:** SubQ Savant 1.4 Free (vision, 4M context) works; Beam Contributor and Iceman Contributor Free are text-only and require the account's "Allow paid endpoints that train on request data" privacy opt-in, so they will error until that is enabled.
+- **Low cost:** Hy4 Flash ($0.07/$0.281 — cheapest paid), Muse Ember 1.1 ($0.07/$0.35), GPT-6 Luna and Claude Haiku 5.5 ($0.10/$0.50), MiMo V2.6 Flash ($0.14/$0.28), Qwen3.8 Flash ($0.15/$0.47), GLM-5.3 Flash ($0.15/$0.50), DeepSeek V4.1 Flash and MiniMax M3.1 Flash ($0.15/$0.60).
+- **Mid-range / Premium:** GPT-5.6 Luna, DeepSeek V4.1 Flash Fast, LongCat-2.5, MiniMax M3, Qwen3.7 Plus, MiMo V2.6 Pro, DeepSeek V4 Pro, Hy4, Step 5, MiniMax M4, GLM-5.3/5.4, Qwen4 Max, Grok 4.7, Qwen3.8 Max, Kimi K3.1 Pro/K3 and Gemini 4 Argon ($4/$20).
+- **Peak pricing:** DeepSeek V4.1 Flash, DeepSeek V4.1 Flash Fast and DeepSeek V4 Pro are billed at 2× weekdays 01:00–04:00 and 06:00–10:00 UTC; tooltips show this warning.
+
+You can also say/type `use grok`, `switch model to claude`, `use cheapest`, `use free for coding`, `switch model to subq savant`, `use deepseek for coding`, or `set code model to deepseek pro`. Defaults can be set with `SKYDIVE_MODEL` and `SKYDIVE_CODE_MODEL` in `.env`.
 
 ### Local app integration: TOS Analyzer
 

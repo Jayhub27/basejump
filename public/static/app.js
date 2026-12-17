@@ -11,26 +11,84 @@
   let frameTs = 0;
   let modelCatalog = [];
 
+  const PRICE_TIERS = ['Free', 'Low cost', 'Mid-range', 'Premium'];
+
+  function fmtPrice(v) {
+    const n = Number(v || 0);
+    if (n === 0) return '0';
+    const s = String(Math.round(n * 1000) / 1000);
+    if (!s.includes('.')) return s + '.00';
+    return s.split('.')[1].length === 1 ? s + '0' : s;
+  }
+
+  function modelPriceShort(m) {
+    if (!m) return '';
+    if (m.price_short) return m.price_short;
+    if (m.free || (Number(m.input_price || 0) === 0 && Number(m.output_price || 0) === 0)) return 'Free';
+    return `$${fmtPrice(m.input_price)}/$${fmtPrice(m.output_price)}`;
+  }
+
+  function modelPriceFull(m) {
+    if (!m) return '';
+    if (m.free || (Number(m.input_price || 0) === 0 && Number(m.output_price || 0) === 0)) return 'Free';
+    return `$${fmtPrice(m.input_price)} in / $${fmtPrice(m.output_price)} out per 1M tokens`;
+  }
+
+  function modelOptionText(m) {
+    const label = m.label || String(m.id || '').replace(/^opencode-go\//, '');
+    return `${label} · ${modelPriceShort(m)}`;
+  }
+
+  function sortModelsByPrice(items) {
+    const rank = (m) => {
+      const idx = PRICE_TIERS.indexOf(m.tier);
+      return idx >= 0 ? idx : PRICE_TIERS.length;
+    };
+    return [...items].sort((a, b) => (rank(a) - rank(b))
+      || (Number(a.input_price || 0) - Number(b.input_price || 0))
+      || (Number(a.output_price || 0) - Number(b.output_price || 0))
+      || String(a.label || a.id).localeCompare(String(b.label || b.id)));
+  }
+
   function setModelSelect(select, items, current) {
     if (!select) return;
-    const list = Array.isArray(items) ? items : [];
-    const sig = list.map(m => m.id).join('|');
+    const list = sortModelsByPrice(Array.isArray(items) ? items : []);
+    const sig = list.map(m => m.id + ':' + modelPriceShort(m)).join('|');
     if (select.dataset.sig !== sig) {
       select.innerHTML = '';
+      const groups = new Map();
       list.forEach(m => {
-        const opt = document.createElement('option');
-        opt.value = m.id;
-        opt.textContent = m.label || m.id;
-        opt.title = m.note || m.id;
-        select.appendChild(opt);
+        const tier = PRICE_TIERS.includes(m.tier) ? m.tier : 'Other';
+        if (!groups.has(tier)) groups.set(tier, []);
+        groups.get(tier).push(m);
+      });
+      const ordered = [...PRICE_TIERS, 'Other'].filter(t => groups.has(t));
+      ordered.forEach(tier => {
+        const parent = document.createElement('optgroup');
+        parent.label = tier === 'Free' ? 'Free · $0' : `${tier} (USD per 1M tokens)`;
+        groups.get(tier).forEach(m => {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = modelOptionText(m);
+          const tips = [modelPriceFull(m)];
+          if (m.note) tips.push(m.note);
+          if (m.context) tips.push(`${Math.round(m.context / 1000)}k context`);
+          if (m.peak_note) tips.push(`Peak pricing: ${m.peak_note}`);
+          opt.title = tips.join(' · ');
+          parent.appendChild(opt);
+        });
+        select.appendChild(parent);
       });
       select.dataset.sig = sig;
     }
     if (current && !Array.from(select.options).some(o => o.value === current)) {
+      const group = document.createElement('optgroup');
+      group.label = 'Custom';
       const opt = document.createElement('option');
       opt.value = current;
       opt.textContent = String(current).replace(/^opencode-go\//, '');
-      select.appendChild(opt);
+      group.appendChild(opt);
+      select.appendChild(group);
     }
     if (current && select.value !== current) select.value = current;
   }
@@ -578,20 +636,24 @@
     });
     $('model-select')?.addEventListener('change', async (e) => {
       const val = e.target.value;
-      const label = (modelCatalog.find(m => m.id === val) || {}).label || val.replace(/^opencode-go\//, '');
+      const info = modelCatalog.find(m => m.id === val) || {};
+      const label = info.label || val.replace(/^opencode-go\//, '');
       try {
         const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: val }) });
         if (!r.ok) throw new Error('failed');
-        toast(`Brain model: ${label}`, 'info', 2200);
+        const price = modelPriceShort(info);
+        toast(`Brain model: ${label}${price ? ' · ' + price : ''}`, 'info', 2400);
       } catch { e.target.value = appState.model || ''; toast('Could not switch the brain model.', 'error'); }
     });
     $('code-model-select')?.addEventListener('change', async (e) => {
       const val = e.target.value;
-      const label = (modelCatalog.find(m => m.id === val) || {}).label || val.replace(/^opencode-go\//, '');
+      const info = modelCatalog.find(m => m.id === val) || {};
+      const label = info.label || val.replace(/^opencode-go\//, '');
       try {
         const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code_model: val }) });
         if (!r.ok) throw new Error('failed');
-        toast(`Code model: ${label}`, 'info', 2200);
+        const price = modelPriceShort(info);
+        toast(`Code model: ${label}${price ? ' · ' + price : ''}`, 'info', 2400);
       } catch { e.target.value = appState.code_model || ''; toast('Could not switch the code model.', 'error'); }
     });
 
