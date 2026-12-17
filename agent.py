@@ -256,13 +256,24 @@ class Agent:
     async def _startup_frame(self):
         # Runs after uvicorn is accepting connections. Start every Basejump session on the local Lab
         # home so the agent always begins from a known page, and refresh the mirror.
+        # SKYDIVE_PRESERVE_TABS=1 keeps the current tabs/page alive (used for backend restarts while the user is active).
+        preserve_tabs = os.environ.get("SKYDIVE_PRESERVE_TABS", "") not in ("", "0", "false", "no")
         await asyncio.sleep(1.2)
         for _ in range(20):
             try:
                 before = self.computer.latest_shot_seq
-                info = await self.computer.prepare_home()
+                if preserve_tabs:
+                    try:
+                        await self.computer.connect()
+                        info = await self.computer.page_info()
+                    except Exception:
+                        info = {"url": "", "title": ""}
+                else:
+                    info = await self.computer.prepare_home()
                 self.set_state(page={"url": info.get("url", ""), "title": info.get("title", "")})
                 await self._refresh_tabs()
+                if preserve_tabs:
+                    self.log("system", "Basejump restarted with your open tabs preserved.")
                 if not self.computer._screencast_running:
                     await self.computer.start_screencast()
                 jpeg, ts, seq, size = self.computer.latest_stream_frame()

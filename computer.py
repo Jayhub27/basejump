@@ -150,6 +150,11 @@ OBSERVE_JS = """() => {
       if (el.disabled) item.disabled = true;
       if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) item.checked = !!el.checked;
       if (tag === 'select') { try { const o = el.options[el.selectedIndex]; if (o) item.selected = clean(o.text).slice(0, 32); } catch (e) {} }
+      if (tag === 'input' || tag === 'textarea') {
+        try { const val = clean(el.value || ''); if (val) item.value = val.slice(0, 80); } catch (e) {}
+      } else if (el.getAttribute('contenteditable') === 'true') {
+        try { const val = clean(el.innerText || ''); if (val) item.value = val.slice(0, 80); } catch (e) {}
+      }
       out.push(item);
     } catch (e) {}
   }
@@ -162,6 +167,12 @@ OBSERVE_JS = """() => {
         label: clean(active.getAttribute('aria-label') || active.getAttribute('placeholder') || active.getAttribute('name') || active.id || '').slice(0, 40),
         editable: !!(active.matches && active.matches('input,textarea,select,[contenteditable="true"]'))
       };
+      if (focus.editable) {
+        try {
+          const fv = clean(('value' in active ? active.value : active.innerText) || '');
+          if (fv) focus.value = fv.slice(0, 80);
+        } catch (e) {}
+      }
     } catch (e) {}
   }
   return {
@@ -190,6 +201,9 @@ def format_dom_map(snap: dict | None, limit: int = 44) -> str:
             extra.append("checked" if el.get("checked") else "unchecked")
         if el.get("selected"):
             extra.append(f'selected="{el.get("selected")}"')
+        val = str(el.get("value") or "").replace("\n", " ")[:64]
+        if val and val != label:
+            extra.append(f'value="{val}"')
         suffix = (" [" + ", ".join(extra) + "]") if extra else ""
         lines.append(
             f'- {el.get("kind") or "el"} "{label}" @({safe_int(el.get("x"))},{safe_int(el.get("y"))}) '
