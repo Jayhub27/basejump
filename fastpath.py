@@ -58,6 +58,17 @@ def _parse_open_target(raw: str, lab_base: str) -> tuple[str, str] | None:
     sites = {
         "wikipedia": "https://en.wikipedia.org/wiki/Main_Page",
         "google": "https://www.google.com/",
+        "google maps": "https://maps.google.com/",
+        "maps": "https://maps.google.com/",
+        "gmail": "https://mail.google.com/",
+        "youtube": "https://www.youtube.com/",
+        "github": "https://github.com/",
+        "reddit": "https://www.reddit.com/",
+        "twitter": "https://x.com/",
+        "x": "https://x.com/",
+        "amazon": "https://www.amazon.com/",
+        "openai": "https://openai.com/",
+        "chatgpt": "https://chatgpt.com/",
         "example": "https://example.com/",
     }
     if key in sites:

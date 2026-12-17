@@ -558,7 +558,8 @@ class Agent:
             if decision.get("done"):
                 summary = decision.get("summary") or "Done."
                 promise = f"{decision.get('thought') or ''} {summary}"
-                if not history and re.search(r"\b(i['’]ll|i will|i'm going to|i am going to|let me)\b", promise, re.I):
+                if not history and (re.search(r"\b(i['’]ll|i will|i'm going to|i am going to|let me|i need to|i should|i must|next,? i)\b", promise, re.I)
+                                    or re.search(r"\b(not open yet|need to select|i can't|i cannot|unable to)\b", summary, re.I)):
                     self.log("warn", "Planner only announced an action — asking it to actually perform it.")
                     next_results = ["You ended the task without taking any action. Perform the requested actions now; do not just announce them."]
                     jpeg, info, dom, size = await self._desktop_observe(publish=True)
@@ -1259,7 +1260,8 @@ class Agent:
                 if decision.get("done"):
                     summary = decision.get("summary") or "Done."
                     promise = f"{decision.get('thought') or ''} {summary}"
-                    if not history and re.search(r"\b(i['’]ll|i will|i'm going to|i am going to|let me)\b", promise, re.I):
+                    if not history and (re.search(r"\b(i['’]ll|i will|i'm going to|i am going to|let me|i need to|i should|i must|next,? i)\b", promise, re.I)
+                                        or re.search(r"\b(not open yet|need to select|i can't|i cannot|unable to)\b", summary, re.I)):
                         self.log("warn", "Planner only announced an action — asking it to actually perform it.")
                         next_results = ["You ended the task without taking any action. Perform the requested actions now; do not just announce them."]
                         jpeg, info, dom, size = await self._observe_for_planner(need_new_after_seq=self.computer.latest_shot_seq)
