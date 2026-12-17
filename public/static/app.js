@@ -229,9 +229,13 @@
   let mirrorPendingTs = null;
   let displaySeq = 0;
   function setMirrorFrame(ts) {
+    if (document.hidden) return;
     mirrorPendingTs = ts || Date.now();
     if (!mirrorBusy) pumpMirror();
   }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && frameTs) setMirrorFrame(frameTs);
+  });
   function pumpMirror() {
     if (mirrorBusy || mirrorPendingTs == null) return;
     const ts = mirrorPendingTs;
@@ -246,10 +250,6 @@
         img.dataset.src = url;
         img.src = url;
         displaySeq++;
-        // brief interpolation so 10-20 fps frames blend instead of feeling stepped
-        img.classList.remove('fresh');
-        void img.offsetWidth;
-        img.classList.add('fresh');
       }
       view.classList.add('ready');
       $('live-dot')?.classList.remove('off');
@@ -487,9 +487,9 @@
 
   // ---------- low-latency voice capture: 16 kHz AudioWorklet PCM -> WAV -> local Cohere ----------
   const VAD = {
-    threshold: 0.014, noiseFactor: 2.6, onsetFrames: 3,
-    silenceMs: 320, pttSilenceMs: 320, preRollChunks: 10, tailChunks: 6,
-    maxUtteranceMs: 15000,
+    threshold: 0.012, noiseFactor: 2.4, onsetFrames: 3,
+    silenceMs: 520, pttSilenceMs: 360, preRollChunks: 12, tailChunks: 10,
+    maxUtteranceMs: 20000,
   };
   let listening = false;
   const mic = {
@@ -592,10 +592,10 @@
     // Ignore the first ~180 ms after play starts so startup click/AEC transients don't self-trigger.
     const audioEl = $('tts-audio');
     const audible = !!(audioEl && tts.playing && (audioEl.currentTime || 0) > 0.06);
-    if (tts.active && listening && audible && now - tts.startedAt > 180) {
-      const strongGate = Math.max(0.055, mic.noiseFloor * 6.0);
+    if (tts.active && listening && audible && now - tts.startedAt > 300) {
+      const strongGate = Math.max(0.09, mic.noiseFloor * 8.0);
       if (rms > strongGate) bargeFrames++; else bargeFrames = 0;
-      if (bargeFrames >= 6) {
+      if (bargeFrames >= 8) {
         bargeFrames = 0;
         const pre = (mic.ring || []).slice(-VAD.preRollChunks);
         const prior = mic.session && mic.session.chunks ? mic.session.chunks.slice(-2) : [];

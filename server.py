@@ -632,4 +632,5 @@ async def health():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host=HOST, port=PORT, log_level="info", access_log=False)
+    # Bound graceful shutdown so lingering SSE connections cannot keep old server/TTS workers alive.
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info", access_log=False, timeout_graceful_shutdown=2)

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from brain import Brain, BrainCancelled, BrainError
 from computer import Computer, LAB_BASE, format_dom_map, format_tabs
-from desktop import Desktop, find_app_spec, infer_app_goal, match_app_goal
+from desktop import Desktop, find_app_spec, infer_app_goal, match_app_goal, match_close_app_goal
 from fastpath import plan_fast_task
 
 ROOT = Path(__file__).resolve().parent
@@ -775,6 +775,35 @@ class Agent:
         self._finish_task(summary, success=True, kind="done")
         return "done"
 
+    async def _run_close_app(self, intent: dict):
+        app = intent["app"]
+        name = app.get("name") or "app"
+        was_current = bool(self.desktop_app and self.desktop_app.get("key") == app.get("key"))
+        self.log("thought", f"Fast local path: close native app {name} (no model call).", detail="fast path")
+        self.log("action", f'close app "{name}"')
+        t0 = time.perf_counter()
+        ok, msg = await asyncio.to_thread(self.desktop.close_app, app)
+        if not ok:
+            self.log("error", msg)
+            self._finish_task(msg, success=False, kind="error")
+            return
+        self.log("result", msg, detail=f"{int((time.perf_counter() - t0) * 1000)} ms")
+        if was_current or self.mode == "desktop":
+            if was_current:
+                self.mode = "browser"
+                self.desktop_window = None
+                self.desktop_wid = None
+                self.desktop_app = None
+                self._desktop_hash = ""
+                self.set_state(mode="browser")
+                try:
+                    await self.ensure_screencast()
+                    await self._observe_for_planner(force_direct=True)
+                except Exception:
+                    pass
+        summary = f"{name} is not open." if "was not open" in msg else f"Closed {name}."
+        self._finish_task(summary, success=True, kind="done")
+
     def _is_browser_request(self, goal: str) -> bool:
         """Whether the goal clearly targets the browser/Lab rather than the active native app."""
         g = re.sub(r"\s+", " ", str(goal or "").strip())
@@ -802,6 +831,11 @@ class Agent:
         max_steps = int(self.state.get("max_steps") or 20)
         current_task = asyncio.current_task()
         try:
+            # ---- pure close/quit native app goal ----
+            close_intent = match_close_app_goal(goal)
+            if close_intent is not None:
+                await self._run_close_app(close_intent)
+                return
             # ---- native desktop app goals (Files, Terminal, Text Editor, Calculator, ...) ----
             app_intent = match_app_goal(goal)
             browser_request = self._is_browser_request(goal)

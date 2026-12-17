@@ -316,6 +316,30 @@ def infer_app_goal(goal: str) -> dict | None:
     return None
 
 
+def match_close_app_goal(goal: str) -> dict | None:
+    """If the goal asks to close/quit a native desktop app, return {app, phrase}."""
+    g = re.sub(r"\s+", " ", str(goal or "").strip())
+    m = re.match(
+        r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:close|quit|exit|shut\s+down|kill)\s+"
+        r"(?:the\s+|my\s+)?(?P<name>.+?)(?:\s+(?:app|application|window))?[.!?]*$",
+        g, re.I,
+    )
+    if not m:
+        return None
+    name = re.sub(r"\s+", " ", m.group("name").strip().lower())
+    if name in ("browser", "web browser", "brave", "brave browser", "chrome", "google chrome", "firefox"):
+        return None
+    if name in _ALIAS_TO_APP:
+        return {"app": _ALIAS_TO_APP[name], "phrase": m.group(0)}
+    for app in APPS:
+        if name in (app.get("key", "").lower(), app.get("name", "").lower()):
+            return {"app": app, "phrase": m.group(0)}
+    spec = find_desktop_app(name)
+    if spec:
+        return {"app": spec, "phrase": m.group(0)}
+    return None
+
+
 class _XImage(ctypes.Structure):
     _fields_ = [
         ("width", ctypes.c_int), ("height", ctypes.c_int),
@@ -368,6 +392,23 @@ _SHIFTED_CHARS = {
 }
 
 
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p), ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong), ("format", ctypes.c_int),
+        ("data", _XClientMessageData),
+    ]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [("type", ctypes.c_int), ("xclient", _XClientMessageEvent), ("pad", ctypes.c_long * 24)]
+
+
 class Desktop:
     """X11/XWayland window capture, app launching and real XTest input."""
 
@@ -413,6 +454,10 @@ class Desktop:
             self._x.XSetErrorHandler.restype = ctypes.c_void_p
             self._x.XSetErrorHandler.argtypes = [_XErrorHandler]
             self._x.XSetErrorHandler(_IGNORE_X_ERROR)
+            self._x.XInternAtom.restype = ctypes.c_ulong
+            self._x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+            self._x.XSendEvent.restype = ctypes.c_int
+            self._x.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
             self._x.XStringToKeysym.restype = ctypes.c_ulong
             self._x.XStringToKeysym.argtypes = [ctypes.c_char_p]
             self._x.XKeysymToKeycode.restype = ctypes.c_ubyte
@@ -601,6 +646,75 @@ class Desktop:
                 return above[0]["id"]
             return current_wid
         return ids[0]
+
+    def _window_pid(self, wid: int) -> int | None:
+        try:
+            out = subprocess.run(["xprop", "-id", hex(wid), "_NET_WM_PID"], env=self.env, capture_output=True, text=True, timeout=3).stdout
+            m = re.search(r"=\s*(\d+)", out)
+            if m:
+                return int(m.group(1))
+        except Exception:
+            pass
+        return None
+
+    def _send_wm_delete(self, wid: int) -> bool:
+        try:
+            d = self._display()
+            wm_protocols = self._x.XInternAtom(d, b"WM_PROTOCOLS", 0)
+            wm_delete = self._x.XInternAtom(d, b"WM_DELETE_WINDOW", 0)
+            ev = _XEvent()
+            ctypes.memset(ctypes.byref(ev), 0, ctypes.sizeof(ev))
+            ev.xclient.type = 33  # ClientMessage
+            ev.xclient.serial = 0
+            ev.xclient.send_event = 1
+            ev.xclient.display = ctypes.c_void_p(d)
+            ev.xclient.window = wid
+            ev.xclient.message_type = wm_protocols
+            ev.xclient.format = 32
+            ev.xclient.data.l[0] = int(wm_delete)
+            ev.xclient.data.l[1] = 0
+            self._x.XSendEvent(d, wid, 0, 0, ctypes.byref(ev))
+            self._x.XFlush(d)
+            self._x.XSync(d, 0)
+            return True
+        except Exception:
+            return False
+
+    def close_app(self, spec: dict, wait: float = 1.0) -> tuple[bool, str]:
+        """Ask an app's X11 windows to close (graceful WM_DELETE_WINDOW, then SIGTERM/SIGKILL)."""
+        name = spec.get("name") or "app"
+        with self.lock:
+            rows = self.find_app_windows(spec)
+            if not rows:
+                return True, f"{name} was not open."
+            pids = set()
+            for w in rows:
+                pid = self._window_pid(w["id"])
+                if pid and pid > 1 and pid != os.getpid():
+                    pids.add(pid)
+                self._send_wm_delete(w["id"])
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline:
+                if not self.find_app_windows(spec):
+                    return True, f"Closed {name}."
+                time.sleep(0.08)
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except Exception:
+                    pass
+            time.sleep(0.35)
+            if not self.find_app_windows(spec):
+                return True, f"Closed {name}."
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:
+                    pass
+            time.sleep(0.25)
+            if not self.find_app_windows(spec):
+                return True, f"Closed {name}."
+            return False, f"Could not close {name}."
 
     # ---------- focus / launch ----------
     def focus_window(self, wid: int) -> bool:
