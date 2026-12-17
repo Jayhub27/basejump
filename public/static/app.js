@@ -87,7 +87,7 @@
     document.body.classList.toggle('busy', busy);
     $('stop-btn').classList.toggle('hidden', !busy);
     $('cmd-send').disabled = busy;
-    $('cmd-input').placeholder = busy ? 'Skydive is working — press Stop to interrupt' : 'Tell Skydive what to do on this computer…';
+    $('cmd-input').placeholder = busy ? 'Basejump is working — press Stop to interrupt' : 'Ask Basejump to open an app, use the browser, or do a task…';
 
     const chip = $('status-chip');
     if (chip) {
@@ -110,6 +110,8 @@
       modelName.textContent = pretty;
     }
     const page = appState.page || {};
+    const targetChip = $('target-chip');
+    if (targetChip) targetChip.textContent = appState.mode === 'desktop' ? 'Native app · X11 desktop window' : 'Skydive Computer · real Brave window';
     if ($('mirror-url')) $('mirror-url').textContent = page.url || 'connecting…';
     if ($('page-title')) $('page-title').textContent = page.title || 'Skydive Computer';
     if ($('page-url')) $('page-url').textContent = page.url || 'http://127.0.0.1:4180/lab/';

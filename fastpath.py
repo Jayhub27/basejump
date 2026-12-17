@@ -7,7 +7,7 @@ matched returns None and falls through to the vision planner.
 from __future__ import annotations
 
 import re
-from urllib.parse import quote, urlparse
+from urllib.parse import quote_plus, urlparse
 
 from computer import normalize_url
 
@@ -209,6 +209,18 @@ def plan_fast_task(goal: str, lab_base: str) -> dict | None:
                 "name": "open_url",
                 "steps": [{"type": "navigate", "url": url}],
                 "summary_value": f"Opened {pretty}.",
+            }
+
+    # Web search in the real browser.
+    m = re.match(r"^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for|google)\s+(?P<q>.+?)[.!?]*$", g, re.I)
+    if m and len(m.group("q").strip()) <= 300:
+        q = m.group("q").strip().strip("'\"")
+        if q:
+            url = "https://www.google.com/search?q=" + quote_plus(q)
+            return {
+                "name": "web_search",
+                "steps": [{"type": "navigate", "url": url}],
+                "summary_value": f'Searched the web for "{q}".',
             }
 
     # History / reload.

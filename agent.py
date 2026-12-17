@@ -9,17 +9,27 @@ Realtime design:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
+import re
+import subprocess
 import time
 import uuid
 from pathlib import Path
 
 from brain import Brain, BrainCancelled, BrainError
 from computer import Computer, LAB_BASE, format_dom_map
+from desktop import Desktop, find_app_spec, match_app_goal
 from fastpath import plan_fast_task
 
+ROOT = Path(__file__).resolve().parent
 SHOT_PATH = Path("/tmp/opencode/skydive_step.jpg")
 MAX_LOGS = 160
+OPEN_BROWSER_RE = re.compile(
+    r"^(?:please\s+)?(?:open|launch|start|show(?:\s+me)?|switch\s+to|focus|bring\s+up)\s+"
+    r"(?:the\s+|my\s+)?(?:web\s+)?(?:browser|brave)(?:\s+(?:app|application|window|browser))?[.!?]*$",
+    re.I,
+)
 STREAM_FPS = max(1, min(30, int(os.environ.get("SKYDIVE_STREAM_FPS", "20"))))
 
 
@@ -73,6 +83,14 @@ class Agent:
         self._last_frame_pub = 0.0
         self._fresh_frame_busy = False
         self._idle_capture_busy = False
+        # ---- native desktop app mode (X11/XWayland window capture + XTest input) ----
+        self.desktop = Desktop()
+        self.mode = "browser"
+        self.desktop_app: dict | None = None
+        self.desktop_window: dict | None = None
+        self.desktop_wid: int | None = None
+        self._desktop_hash = ""
+        self._desktop_refresh_busy = False
         self.state = {
             "status": "idle",
             "goal": "",
@@ -85,6 +103,7 @@ class Agent:
             "tts_enabled": True,
             "pending": None,
             "page": {"url": "", "title": ""},
+            "mode": "browser",
             "model": self.brain.model,
             "latency_ms": 0,
             "updated_at": time.time(),
@@ -132,6 +151,8 @@ class Agent:
 
     def _on_stream_frame(self, jpeg: bytes, ts: float, size):
         """Called from Computer's CDP screencast handler (fast, synchronous)."""
+        if self.mode != "browser":
+            return
         self.latest_frame = jpeg
         self.frame_ts = ts
         if size:
@@ -160,11 +181,14 @@ class Agent:
         return ok
 
     async def push_fresh_frame(self, quality: int = 66):
-        """For a newly connected UI: capture one current frame immediately (freshness <150ms)."""
+        """For a newly connected UI: capture one current frame immediately."""
         if self._fresh_frame_busy or self.running:
             return
         self._fresh_frame_busy = True
         try:
+            if self.mode == "desktop":
+                await self._desktop_observe(publish=True)
+                return
             if not self.computer._screencast_running and self.bus.count <= 0:
                 return
             jpeg = await self.computer.screenshot(quality=quality)
@@ -219,7 +243,7 @@ class Agent:
             snap = await self.computer.observe()
             info = {"url": snap.get("url") or "", "title": snap.get("title") or ""}
             self.set_state(page=info)
-            self.log("system", "Skydive Linux ready. I can see and control the real Brave window on this machine.")
+            self.log("system", "Basejump ready. I can control the real Brave browser and open native desktop apps on this machine.")
             await self.computer.start_screencast()
         except Exception as exc:
             msg = str(exc).splitlines()[0][:120] if str(exc) else exc.__class__.__name__
@@ -251,13 +275,20 @@ class Agent:
                 await asyncio.sleep(1.0)
 
     # ---------- planner observation ----------
-    async def _observe_for_planner(self, need_new_after_seq: int | None = None):
+    async def _observe_for_planner(self, need_new_after_seq: int | None = None, force_direct: bool = False):
         """One DOM observation + latest real screencast frame (fallback screenshot only if needed)."""
         snap = await self.computer.observe()
         info = {"url": snap.get("url") or "", "title": snap.get("title") or ""}
         if info != self.state.get("page"):
             self.set_state(page=info)
         dom_text = format_dom_map(snap)
+        if force_direct:
+            jpeg = await self.computer.screenshot(quality=70)
+            size = self.computer.image_size(jpeg)
+            ts = time.time()
+            self._store_direct_frame(jpeg, ts, size)
+            self._publish_frame_event(ts, size, force=True)
+            return jpeg, info, dom_text, size
         jpeg, ts, seq, size = self.computer.latest_stream_frame()
         if self.computer._screencast_running:
             if need_new_after_seq is not None and seq <= need_new_after_seq:
@@ -277,6 +308,187 @@ class Agent:
             self._store_direct_frame(jpeg, ts, size)
             self._publish_frame_event(ts, size, force=True)
         return jpeg, info, dom_text, size
+
+    # ---------- native desktop app observation / execution ----------
+    def _desktop_page_obj(self, title: str | None = None) -> dict:
+        app = self.desktop_app or {}
+        return {
+            "url": f"app://{app.get('key', 'app')}",
+            "title": title or app.get("name") or "Desktop App",
+        }
+
+    async def _desktop_capture(self, quality: int = 72, publish: bool = False):
+        if not self.desktop_wid:
+            return None, self._desktop_page_obj(), None
+        wid = self.desktop_wid
+        try:
+            jpg, w, h = await asyncio.to_thread(self.desktop.capture_window, wid, quality)
+        except Exception:
+            jpg, w, h = None, 0, 0
+        info = None
+        try:
+            info = await asyncio.to_thread(self.desktop.window_info, wid)
+        except Exception:
+            pass
+        title = (info or {}).get("title") or (self.desktop_app or {}).get("name") or "Desktop App"
+        page = self._desktop_page_obj(title)
+        if page != self.state.get("page") or self.state.get("mode") != "desktop":
+            self.set_state(page=page, mode="desktop")
+        if jpg:
+            ts = time.time()
+            size = (w, h)
+            self._desktop_hash = hashlib.sha1(jpg).hexdigest()
+            if publish:
+                self._store_direct_frame(jpg, ts, size)
+                self._publish_frame_event(ts, size, force=True)
+            return jpg, page, size
+        return None, page, None
+
+    async def _desktop_observe(self, publish: bool = True):
+        jpg, page, size = await self._desktop_capture(quality=72, publish=publish)
+        if jpg is None:
+            raise RuntimeError("Could not capture the native app window (it may have been closed).")
+        return jpg, page, "", size
+
+    async def refresh_desktop_frame(self):
+        """Idle mirror refresher for desktop mode; only publishes when the window content changes."""
+        if self.mode != "desktop" or not self.desktop_wid or self._desktop_refresh_busy:
+            return
+        self._desktop_refresh_busy = True
+        try:
+            wid = self.desktop_wid
+            jpg, w, h = await asyncio.to_thread(self.desktop.capture_window, wid, 66)
+            if not jpg:
+                return
+            hsh = hashlib.sha1(jpg).hexdigest()
+            changed = hsh != self._desktop_hash
+            if changed or self.latest_frame is None:
+                self._desktop_hash = hsh
+                ts = time.time()
+                size = (w, h)
+                self._store_direct_frame(jpg, ts, size)
+                self._publish_frame_event(ts, size, force=True)
+            info = await asyncio.to_thread(self.desktop.window_info, wid)
+            title = (info or {}).get("title") or (self.desktop_app or {}).get("name") or "Desktop App"
+            page = self._desktop_page_obj(title)
+            if page != self.state.get("page") or self.state.get("mode") != "desktop":
+                self.set_state(page=page, mode="desktop")
+        except Exception:
+            pass
+        finally:
+            self._desktop_refresh_busy = False
+
+    async def _desktop_launch(self, app: dict) -> tuple[bool, str]:
+        if not self.desktop.available():
+            return False, "Native desktop X11 bridge is not available on this host."
+        win, err = await asyncio.to_thread(self.desktop.launch_app, app)
+        if not win:
+            return False, err or f"Could not open {app.get('name', 'app')}"
+        self.desktop_window = win
+        self.desktop_wid = win["id"]
+        self.desktop_app = app
+        self._desktop_hash = ""
+        info = await asyncio.to_thread(self.desktop.window_info, win["id"]) or win
+        title = info.get("title") or app.get("name") or "Desktop App"
+        self.set_state(mode="desktop", page=self._desktop_page_obj(title))
+        return True, ""
+
+    def _thought_detail(self, latency: int) -> str:
+        transport = getattr(self.brain, "last_transport", "")
+        if transport == "direct":
+            mode = "direct stream"
+        elif transport.startswith("cli-continued") or self.brain.last_session_continuing:
+            mode = "continued session"
+        else:
+            mode = "fresh session"
+        return f"{latency} ms · {mode}"
+
+    async def _run_desktop_task(self, goal: str, app_intent: dict, history: list[str],
+                                next_results: list[str], max_steps: int) -> bool:
+        """Open or focus a native desktop app and complete the goal via real X11 input."""
+        app = app_intent["app"]
+        self.mode = "desktop"
+        self.desktop_app = app
+        self.desktop_window = None
+        self.desktop_wid = None
+        self._desktop_hash = ""
+        self.set_state(mode="desktop", step=0, thought="", action="")
+        if app_intent.get("pure_open"):
+            self.log("thought", f"Fast local path: open native app {app['name']} (no model call).", detail="fast path")
+            self.log("action", f'open app "{app["name"]}"')
+            t0 = time.perf_counter()
+            ok, err = await self._desktop_launch(app)
+            if not ok:
+                self.log("error", f"Could not open {app['name']}: {err}")
+                self._finish_task(f"Could not open {app['name']}: {err}", success=False, kind="error")
+                return True
+            jpg, page, dom, size = await self._desktop_observe(publish=True)
+            self.log("result", f'Opened {app["name"]} window "{page["title"]}".',
+                     detail=f"{int((time.perf_counter() - t0) * 1000)} ms")
+            self._finish_task(f"Opened {app['name']}.", success=True, kind="done")
+            return True
+
+        self.log("thought", f"Opening native app {app['name']} for this task.", detail="desktop")
+        self.log("action", f'open app "{app["name"]}"')
+        ok, err = await self._desktop_launch(app)
+        if not ok:
+            self.log("error", f"Could not open {app['name']}: {err}")
+            self._finish_task(f"Could not open {app['name']}: {err}", success=False, kind="error")
+            return True
+        self.log("result", f'Focused {app["name"]} window.')
+        self.brain.begin_task(goal)
+        jpeg, info, dom, size = await self._desktop_observe(publish=True)
+
+        for step in range(1, max_steps + 1):
+            if self.cancel_requested:
+                raise BrainCancelled()
+            width, height = size if size else Computer.image_size(jpeg)
+            shot_path = self._save_shot(jpeg)
+            self.set_state(step=step, status="thinking", action="", thought="")
+            decision = await self.brain.decide(
+                goal, shot_path, width, height, info.get("url", ""), info.get("title", ""),
+                history, LAB_BASE, dom_text="", new_results=next_results, desktop=True,
+            )
+            if self.cancel_requested:
+                raise BrainCancelled()
+            latency = self.brain.last_latency_ms
+            self.state["latency_ms"] = latency
+            thought = decision.get("thought") or ""
+            if thought:
+                self.log("thought", thought, detail=self._thought_detail(latency))
+                self.set_state(thought=thought)
+            if decision.get("done"):
+                summary = decision.get("summary") or "Done."
+                self._finish_task(summary, success=True, kind="done")
+                return True
+            actions = decision.get("actions") or []
+            if not actions:
+                next_results = ["The planner returned no actions; look again and decide the next step."]
+                jpeg, info, dom, size = await self._desktop_observe(publish=True)
+                continue
+            next_results = []
+            for action in actions:
+                if self.cancel_requested:
+                    raise BrainCancelled()
+                desc = Computer.describe_action(action)
+                self.set_state(status="acting", action=desc)
+                self.log("action", desc)
+                result = await asyncio.to_thread(self.desktop.execute_action, self.desktop_wid, action)
+                self.log("result", result)
+                line = f"Step {step}: {desc} -> {result}"
+                history.append(line)
+                if len(history) > 24:
+                    history[:] = history[-24:]
+                next_results.append(line)
+                # Publish a fresh real app frame after every action so the mirror stays live.
+                try:
+                    await self._desktop_observe(publish=True)
+                except Exception:
+                    pass
+            jpeg, info, dom, size = await self._desktop_observe(publish=True)
+        summary = f"Stopped after {max_steps} steps. Tell me to continue if you want me to keep going."
+        self._finish_task(summary, success=False, kind="limit")
+        return True
 
     # ---------- approval ----------
     async def _request_approval(self, label: str, action: dict) -> bool:
@@ -511,8 +723,38 @@ class Agent:
         max_steps = int(self.state.get("max_steps") or 20)
         current_task = asyncio.current_task()
         try:
+            # ---- native desktop app goals (Files, Terminal, Text Editor, Calculator, ...) ----
+            app_intent = match_app_goal(goal)
+            if app_intent is not None:
+                handled = await self._run_desktop_task(goal, app_intent, history, next_results, max_steps)
+                if handled:
+                    return
+
+            was_desktop = self.mode == "desktop"
+            if was_desktop:
+                self.mode = "browser"
+                self.desktop_window = None
+                self.desktop_wid = None
+                self.desktop_app = None
+                self._desktop_hash = ""
+                self.set_state(mode="browser")
             await self.ensure_screencast()
             self.brain.begin_task(goal)
+
+            # Pure "open browser / Brave" command: bring the real browser window forward.
+            if OPEN_BROWSER_RE.match(re.sub(r"\s+", " ", goal.strip())):
+                self.log("thought", "Fast local path: show browser window (no model call).", detail="fast path")
+                self.log("action", "focus browser window")
+                try:
+                    win = await asyncio.to_thread(self.desktop.find_browser_window)
+                    if win:
+                        await asyncio.to_thread(self.desktop.focus_window, win["id"])
+                except Exception:
+                    pass
+                jpeg, info, dom, size = await self._observe_for_planner(force_direct=True)
+                self.log("result", f'Browser is showing {info.get("title") or info.get("url") or "the current page"}.')
+                self._finish_task("Browser window is ready.", success=True, kind="done")
+                return
 
             # ---- local reflex layer: instant deterministic routes / curated Lab macros ----
             fast_plan = plan_fast_task(goal, LAB_BASE)
@@ -523,10 +765,10 @@ class Agent:
                 if status == "done" or status == "stopped" or self._finished:
                     return
                 # fallback: continue with the vision planner from the live page state
-                jpeg, info, dom, size = await self._observe_for_planner()
+                jpeg, info, dom, size = await self._observe_for_planner(force_direct=was_desktop)
 
             else:
-                jpeg, info, dom, size = await self._observe_for_planner()
+                jpeg, info, dom, size = await self._observe_for_planner(force_direct=was_desktop)
 
             for step in range(1, max_steps + 1):
                 if self.cancel_requested:
@@ -624,6 +866,13 @@ class Agent:
         if self.running:
             return False, "Skydive is busy. Press Stop first."
         try:
+            if self.mode == "desktop":
+                self.mode = "browser"
+                self.desktop_window = None
+                self.desktop_wid = None
+                self.desktop_app = None
+                self._desktop_hash = ""
+                self.set_state(mode="browser")
             seq_before = self.computer.latest_shot_seq
             info = await self.computer.prepare_home()
             self.set_state(page={"url": info.get("url", ""), "title": info.get("title", "")})

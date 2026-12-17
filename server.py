@@ -315,10 +315,14 @@ def _save_mail(items: list[dict]):
 
 # ---------- app lifecycle ----------
 async def frame_poller():
-    """Watchdog + fallback only. CDP screencast is damage-driven and needs no polling when healthy."""
+    """Browser: screencast watchdog + fallback. Desktop app mode: refresh mirror on change."""
     while True:
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.3)
         try:
+            if getattr(agent, "mode", "browser") == "desktop":
+                if agent.bus.count > 0 and not agent.running:
+                    await agent.refresh_desktop_frame()
+                continue
             if not agent.computer._screencast_running:
                 ok = await agent.ensure_screencast()
                 if ok:
@@ -422,7 +426,10 @@ async def stream_stats():
         "screencast_error": c.screencast_error,
         "frame_seq": c.latest_shot_seq,
         "frame_ts": c.latest_shot_ts,
-        "frame_size": list(c.latest_shot_size) if c.latest_shot_size else None,
+        "frame_size": list(agent.frame_size) if agent.frame_size else None,
+        "mode": agent.mode,
+        "desktop_app": (agent.desktop_app or {}).get("key"),
+        "desktop_window": agent.desktop_window.get("title") if isinstance(agent.desktop_window, dict) else None,
         "fps_target": STREAM_FPS,
         "action_timings": c.action_timings[-20:],
         "last_settle_ms": c.last_settle_ms,
@@ -603,6 +610,12 @@ async def health():
             "direct_error": agent.brain.last_direct_error,
         },
         "stream": {"screencast": bool(agent.computer._screencast_running), "frames": agent.computer.screencast_frames, "fps_target": STREAM_FPS, "error": agent.computer.screencast_error},
+        "desktop": {
+            "available": bool(agent.desktop.available()),
+            "mode": agent.mode,
+            "app": (agent.desktop_app or {}).get("key"),
+            "window": agent.desktop_window.get("title") if isinstance(agent.desktop_window, dict) else None,
+        },
         "lab_base": os.environ.get("SKYDIVE_LAB_BASE", f"http://{HOST}:{PORT}"),
     }
 

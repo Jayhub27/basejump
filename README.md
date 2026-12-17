@@ -8,10 +8,11 @@ This is not the scripted desktop simulation from `~/Documents/skydive`. It is a 
 
 | Piece | What it really does |
 | --- | --- |
-| Eyes | Playwright connects over the Chrome DevTools Protocol to a dedicated Brave instance (`127.0.0.1:9223`). A `Page.startScreencast` stream feeds both a latest-frame buffer for the planner and the live UI mirror (native 1408×777 JPEG); the fallback poller only runs if the screencast is unhealthy. A 5–10 ms DOM extractor adds a compact interactive-element map to the prompt. |
+| Eyes | **Browser mode:** Playwright connects over the Chrome DevTools Protocol to a dedicated Brave instance (`127.0.0.1:9223`). A `Page.startScreencast` stream feeds both a latest-frame buffer for the planner and the live UI mirror (native 1408×777 JPEG); the fallback poller only runs if the screencast is unhealthy. A 5–10 ms DOM extractor adds a compact interactive-element map to the prompt. **Native app mode:** real X11 window pixels from `XGetImage` on XWayland app windows, with the window title/app in state instead of browser chrome. |
 | Brain | **GPT-6 Luna** through **OpenCode Go**'s OpenAI-compatible chat endpoint with SSE streaming, using the existing OpenCode login from `~/.local/share/opencode/auth.json` and a per-task `x-opencode-session` header. The direct client parses the first complete JSON decision as it streams and cancels the rest; a compact multimodal prompt keeps context ~1.5–1.8k tokens. If direct auth/network/parsing fails it transparently falls back to the local `opencode run` CLI (now with persistent per-task sessions). Model/config are env-overridable. |
 | Reflex layer | `fastpath.py` routes simple commands locally (open/reload/back/scroll, known Lab apps, URLs) and runs curated **2048** and **Mail** Lab macros through the same real-input `Computer.execute` and approval gate — zero model calls, with automatic handoff to the vision planner if a selector, verification or page-state check fails. |
-| Hands | Real Playwright mouse/keyboard input over CDP: click, double-click, right-click, hover, drag, scroll, type (`insert_text` for long text), key presses (arrows, Enter, Tab, Ctrl+A, …), navigate, back, reload. Actions settle on DOM quiescence (`MutationObserver` quiet windows) instead of fixed sleeps, and mid-batch navigation aborts stale remaining actions. |
+| Hands | **Browser:** real Playwright mouse/keyboard input over CDP: click, double-click, right-click, hover, drag, scroll, type (`insert_text` for long text), key presses (arrows, Enter, Tab, Ctrl+A, …), navigate, back, reload. Actions settle on DOM quiescence (`MutationObserver` quiet windows) instead of fixed sleeps, and mid-batch navigation aborts stale remaining actions. **Native apps:** real XTest mouse/keyboard events delivered to the focused X11 app window (click, double, right, move, drag, scroll, type, key combos, wait). |
+| Native apps & browsers | `desktop.py` opens real desktop applications on XWayland (Files, Calculator, Text Editor, Terminal, Settings, VSCodium, Obsidian, plus other installed `.desktop` apps by display name), brings their windows forward, and lets the same vision planner control them with real screenshots and XTest input. Simple “Open Calculator / Open Files / Open Terminal / Open Text Editor / Open the browser / search for …” goals run through the local reflex layer; compound goals like “In Calculator, compute 12 × 34” or “In Text Editor, type …” use the vision planner in native-app mode. Browser tasks continue to control the real Brave browser over CDP, including any website and pure “Open browser/Brave” window focus. |
 | Ears | Continuous 16 kHz mono PCM from an `AudioWorklet` → adaptive energy VAD (320 ms silence, 250 ms while approving, 200 ms pre-roll, tail trim) → in-browser 16-bit WAV uploaded directly to `/api/transcribe` (no browser recorder, no ffmpeg on the happy path) → local Cohere Transcribe 2 Nano GGUF via CrispASR, with a confidence gate against silence hallucinations. Hold **Space** for push-to-talk, tap **Space** or click the orb/mic for hands-free. |
 | Mouth | Optional spoken final summaries via a **resident Piper worker** (`scripts/tts_worker.py`, model loaded once, cached WAVs). Toggle **Speak replies**. Speaking while TTS is audible triggers barge-in after 6 sustained loud frames and ignores the first ~180 ms of playback. |
 | Guardrails | Short action history, 20-decision default limit, live mirror + activity feed over SSE, **approval gate before high-impact clicks** (Send / Pay / Buy / Delete / Confirm / Submit / Post / …), approval auto-listens for “approve / cancel” if you have used voice, and **■ Stop** kills the planner/stream and returns to idle immediately (measured ~3 ms, POST ~2 ms). |
@@ -43,7 +44,8 @@ Developed and tested on Ubuntu 24.04 with GNOME 46 (Wayland) and the Brave snap 
 - `ffmpeg` for legacy/other audio formats and WebM uploads (override with `FFMPEG`; defaults to `~/.local/bin/ffmpeg`)
 - OpenCode login with OpenCode Go access: `~/.local/share/opencode/auth.json` (`opencode.key` is used by the direct streaming client; never committed) and/or the local `~/.opencode/bin/opencode` CLI for fallback (`OPENCODE_BIN`). Default direct model is `gpt-6-luna`; override with `SKYDIVE_MODEL` / `SKYDIVE_DIRECT_MODEL` / `OPENCODE_API_KEY`. `opencode-go/deepseek-v4.1-flash-fast` is the lower-retention-speed alternative tested with `reasoning_effort: low`.
 - Optional local voice: CrispASR (`~/.kimaki/bin/crispasr/crispasr`) + Cohere Transcribe 2 Nano GGUF (`~/.kimaki/models/cohere-transcribe-2-nano-q8_0.gguf`), Piper voice + Python environment (`PIPER_PY`, `PIPER_MODEL`) — all paths can be overridden with env vars; typed commands and the agent still work without voice.
-- Linux desktop session with a display for the dedicated Brave window (on the dev VM the script picks up `/run/user/$UID/wayland-0` automatically)
+- Linux desktop session with a display for the dedicated Brave window and XWayland (on the dev VM the script picks up `/run/user/$UID/wayland-0` and `.mutter-Xwaylandauth.*` automatically)
+- For native desktop app control: X11 utilities/libraries `xwininfo`, `libX11.so.6`, `libXtst.so.6` (all present by default on the dev Ubuntu GNOME image), plus the apps you want to open (`gnome-calculator`, `nautilus`, `gnome-text-editor`, `gnome-terminal`, `gnome-control-center`; `codium`/`obsidian` snaps optional). Apps are launched with X11 backends (`GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `ELECTRON_OZONE_PLATFORM_HINT=x11`) so their windows are observable and controllable.
 
 Check status any time:
 
@@ -65,6 +67,37 @@ curl -s http://127.0.0.1:4180/api/stream-stats | python3 -m json.tool
 - **■ Stop** immediately stops the current task, cancels the direct stream or kills the CLI child, cancels in-flight tool work, and returns the console to Ready in a few milliseconds. Works while the model call, approval wait or action is in progress.
 
 Voice/typed commands can also answer an approval prompt: while waiting, `approve` / `go ahead` / `yes` approves, `cancel` / `no` declines, and `stop` stops the task.
+
+### Native desktop apps & browser control
+
+Basejump now controls **two kinds of targets**, and the target chip above the mirror shows which one is active:
+
+- **Browser mode** (`Skydive Computer · real Brave window`): the dedicated Brave browser controlled over CDP. It can open any http/https URL, search the web, click/type/scroll in real web apps, and — for pure “open browser / open Brave” goals — raises the real Brave window and switches back to browser mode.
+- **Native app mode** (`Native app · X11 desktop window`): real native Linux app windows launched on XWayland, with screenshots captured directly from the window and real XTest mouse/keyboard input.
+
+Try typing or saying:
+
+```text
+Open Calculator
+In the Calculator app, compute 12 * 34 and tell me the result.
+Open Files
+Open Terminal
+Open Text Editor
+In Text Editor, type 'Hello Basejump' into the document. Do not save.
+Open Settings
+Open Image Viewer
+Open System Monitor and show CPU usage
+Open the browser
+search for best tacos in Austin
+```
+
+Notes:
+- Pure app opens use the fast local launcher and finish in ~1–1.7 s. Compound app goals run through the vision planner in native-app mode with the same direct streaming model and logs; e.g. the Calculator goal above was completed in ~4 s with real clicks and verified output `408`.
+- Text Editor opens an empty scratch file at `/tmp/opencode/basejump_scratch.txt` with `--standalone --ignore-session` so previous editor sessions and your own files are not touched. The file is not saved unless you explicitly ask the agent to save it.
+- Terminal launches a private X11 terminal (`gnome-terminal --app-id=org.gnome.BasejumpTerm`) so it appears on the controllable display.
+- Apps stay open after the task finishes; `↺ Lab home` or any browser/web goal switches the mirror back to Brave without closing your app windows.
+- Native apps are launched under XWayland with X11 backends. Existing Wayland-only windows (for example a normal Brave window you opened yourself) cannot be captured or clicked by GNOME’s security policy; browser control uses the dedicated Brave window over CDP instead.
+- Browser-style label approval gates apply in browser mode; native-app actions currently execute without DOM risk classification (Stop is always available).
 
 ### Local Lab apps (real web apps inside the real browser)
 
@@ -133,6 +166,22 @@ flowchart TB
   api -->|Stop| agentLoop
 ```
 
+### Native app path
+
+```mermaid
+flowchart LR
+  goal["Goal: Open Calculator / In Text Editor, type ..."] --> match["desktop.match_app_goal<br/>known aliases + installed .desktop lookup"]
+  match -->|pure open| launch["Desktop.launch_app<br/>X11 backend env"]
+  match -->|compound| launch
+  launch --> win["XWayland window<br/>xwininfo + map state"]
+  win --> cap["XGetImage → JPEG<br/>real app pixels"]
+  cap --> plan["Vision planner<br/>desktop prompt"]
+  plan --> act["real XTest click / type / key / scroll"]
+  act --> win
+  cap --> mirror["SSE frame notifications → live mirror"]
+  plan -->|done| finish["summary + TTS"]
+```
+
 ### What changed for realtime
 
 1. **Damage-driven live mirror instead of a 1.3 s screenshot poller.** `Computer.start_screencast()` attaches a CDP session to the target page with `Page.startScreencast` (`format=jpeg`, `quality=65`, native 1408×777, `everyNthFrame=1`), acknowledges every frame immediately, decodes into a single latest-frame slot, and calls back into the Agent. `Broadcaster` publishes tiny SSE `frame` notifications throttled to 20 fps (env `SKYDIVE_STREAM_FPS`). The UI uses a single-flight, latest-frame-wins loader for `/api/screen.jpg?ts=…` with immutable caching, so slow fetches coalesce instead of queueing. A static page emits only an initial frame (zero idle work); continuous motion measured ~56 CDP frames in ~1.3 s with ~11 SSE frames/s during an 8-key 2048 burst. When a new SSE client connects while idle, the backend pushes one fresh frame (~70–95 ms) instead of relying on the cached screenshot. If the screencast is unhealthy, a fallback poller keeps the same SSE/JPEG contract.
@@ -161,6 +210,9 @@ Measured against the running app on the 2-vCPU VM; host load varied with paralle
 | Active Stop | could wait on CLI terminate/teardown (up to seconds) | POST returns **2 ms**, state idle **3 ms**, no lingering `opencode run`; new task started immediately |
 | `/api/health` | 59–127 ms p50 | **1.7 ms p50**, p95 ~4 ms |
 | UI regression checks | 7/7 pass | 7/7 pass (`/`, `/lab/`, app.js EventSource, SSE initial state/logs/frame order, state shape, JPEG mirror) |
+| Native app launcher | not supported (browser only) | `Open Calculator` **1.5 s** (mirror JPEG 482×625, title “Calculator”), `Open Text Editor` **1.0–1.5 s** (blank scratch file), `Open Terminal` **1.65 s**, `Open Files` **2.8 s** (waits until “Home” loads), generic `Open Image Viewer` **2.4 s** via installed `.desktop` lookup; X11 capture ~20–30 ms/frame |
+| Native app vision task | not supported | “In the Calculator app, compute 12 * 34 and tell me the result” → **4.1–5.0 s**, real XTest clicks/keyboard, model verified display **408**; “In Text Editor, type ‘Hello Basejump’ … do not save” → text visible in captured window and unsaved dot shown, verified via window screenshot |
+| Browser focus + mode switching | no browser-window focus command | `Open the browser` **0.79–0.87 s** focuses real Brave and returns to browser mode; `search for basejump` runs the real Google search in Brave (**4.5 s**, title “basejump - Google Search”); `Open 2048` after desktop mode **~0.9 s** switches back and drives the real web app |
 
 Reproduce checks:
 
@@ -186,15 +238,16 @@ Additional verifications:
 
 Per task, `agent.py` runs:
 
-1. `Brain.begin_task(goal)` resets the direct per-task session header and CLI session. `ensure_screencast()` guarantees frames are flowing.
-2. **Reflex pre-pass**: `plan_fast_task()` checks the goal. If matched, logs a local fast path, resolves real DOM targets, executes each real action through `_run_one_action` (risk assessment + approval where needed), verifies live DOM state, updates page info/frame, and finishes. If anything is missing or fails verification, it logs a warning and continues below for the same task.
-3. **Vision loop**: capture one observation (`Computer.observe()` for DOM map + latest screencast frame), then for each decision:
+1. Determines the target mode: `match_app_goal()` checks for a native desktop app goal first; otherwise the task runs in browser mode (switching back from desktop mode and taking one fresh browser capture if needed). Browser tasks reset the direct per-task session header/CLI session and ensure the CDP screencast is flowing.
+2. **Native app goals** (`match_app_goal`): pure open commands launch/focus the real X11 app window, capture its pixels, log the result, and finish without a model call. Compound goals launch/focus the app and enter the vision loop with `desktop=True`: `Brain.decide` sends the native-app prompt, actions execute via `Desktop.execute_action` with real XTest input, and a fresh window screenshot is captured after every action (with a short GTK repaint wait) for the mirror and next decision.
+3. **Reflex pre-pass (browser mode)**: `plan_fast_task()` checks the goal. If matched, logs a local fast path, resolves real DOM targets, executes each real action through `_run_one_action` (risk assessment + approval where needed), verifies live DOM state, updates page info/frame, and finishes. If anything is missing or fails verification, it logs a warning and continues below for the same task.
+4. **Vision loop (browser mode)**: capture one observation (`Computer.observe()` for DOM map + latest screencast frame), then for each decision:
    - save the latest real frame as a JPEG for the planner,
    - call `Brain.decide`: direct streaming multimodal request with compact prompt + DOM map (fallback: persistent CLI session),
    - log the thought with transport/latency, or finish with `done` + summary (and publish TTS `speak`),
    - for each action in the batch (up to 10): run `assess_risk` via live DOM element under click / active form on Enter; if risky and approvals are on, set `waiting_approval`, await Approve/Cancel/voice answer; execute via `Computer.execute` with DOM quiescence settling; log result; append to history and next-turn results; stop the batch early if the URL changed unexpectedly,
    - observe once after the batch (new DOM map + fresh frame) and repeat up to `max_steps` decisions.
-4. If Stop/denial/error/limit occurs, `_finish_task` logs the outcome, resets state to idle, clears pending approval, and never speaks a stopped/errored summary. An approval denial stops before the action without clicking.
+5. If Stop/denial/error/limit occurs, `_finish_task` logs the outcome, resets state to idle, clears pending approval, and never speaks a stopped/errored summary. An approval denial stops before the action without clicking.
 
 ### Configuration
 
@@ -218,6 +271,8 @@ Per task, `agent.py` runs:
 | `BRAVE_BIN` | `/snap/bin/brave` | Browser binary for the Skydive Computer window. |
 | `FFMPEG`, `CRISPASR_BIN`, `COHERE_MODEL`, `PIPER_PY`, `PIPER_MODEL` | paths already on this machine | Overrides for local voice components. |
 
+Native desktop mode auto-detects `/run/user/$UID/.mutter-Xwaylandauth.*` and `DISPLAY=:0` when the server was started without session env. It launches apps with X11 backend environment overrides (`GDK_BACKEND=x11`, etc.) regardless of the server's own environment.
+
 ## What is real vs. what is missing
 
 **Real**
@@ -226,7 +281,7 @@ Per task, `agent.py` runs:
 - Speech recognition and spoken replies are local; approval gating, voice barge-in and Stop act on the real loop.
 
 **Missing / limits**
-- **Browser-only target.** Skydive controls one dedicated real Brave window through CDP. It does **not** control native GNOME/Wayland apps (Files, terminal emulators, GIMP/Inkscape/Kdenlive, etc.) or your existing browser windows. On this GNOME 46 Wayland machine, direct desktop screenshot and synthetic input are blocked, which is why v1 uses a CDP-controlled real browser window.
+- **Browser + native X11/XWayland apps, not arbitrary Wayland windows.** Browser control targets the dedicated real Brave window over CDP (your existing normal browser window is not attached unless it exposes a CDP endpoint). Native app control launches apps with X11 backends on XWayland and captures/drives those windows with XGetImage/XTest; existing Wayland-only windows cannot be captured or clicked because GNOME Shell denies portal/DBus screenshots and FocusApp for non-interactive callers. Generic installed `.desktop` apps are launched best-effort and must appear as X11 windows to be controllable; curated/tested apps are Calculator, Text Editor, Terminal, Files, and Settings (VSCodium/Obsidian configured but heavier/not benchmarked). Native-app actions do not yet have the browser label-based approval gate; use Stop or explicit instructions for sensitive apps.
 - **Vision reasoning is cloud, not local.** Each decision sends the current page screenshot + compact DOM map + goal to the model through OpenCode Go (default GPT-6 Luna). Voice and speech stay local, but the pixels seen by the agent leave the machine; provider retention is governed by your OpenCode Go workspace. Set `SKYDIVE_MODEL=opencode-go/deepseek-v4.1-flash-fast` if you prefer the lower-retention option, accepting more variance. No screenshots are stored beyond the latest temp step file; no API keys are committed.
 - **Screencast frames keep native dimensions for 1:1 coordinates** (1408×777 on the dev VM, DPR 1). On a HiDPI host (`devicePixelRatio != 1`) coordinate scaling may need revisiting; the previous full-page screenshot path had the same caveat. The Playwright CDP ack RTT (~6.6 ms) is slightly higher than a raw WebSocket client's (~0.6 ms); if higher fps matters, `research/agent-02.md` includes a stdlib raw-WS prototype design.
 - **One active page at a time.** No tab management UI, multi-window coordination, or browser chrome actions. The agent sees the page viewport, not browser chrome; URLs are handled with `navigate`.
@@ -246,6 +301,7 @@ Per task, `agent.py` runs:
 ├── agent.py                  # realtime orchestrator: screencast frames, fast reflex pass, approvals, logging, instant Stop
 ├── brain.py                  # direct streaming GPT-6 Luna via OpenCode Go + DOM-map prompt; persistent CLI fallback
 ├── computer.py               # CDP screencast, DOM map/quiescence observer, real input, risk detection, selector resolver
+├── desktop.py                # native X11/XWayland app launcher, window capture (XGetImage), XTest input, app/window matching
 ├── fastpath.py               # local reflex router + 2048/Mail Lab macros with verification and fallback
 ├── public/
 │   ├── index.html            # Skydive console layout
