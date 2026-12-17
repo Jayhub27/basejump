@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from agent import Agent, STREAM_FPS
+from brain import MODEL_CATALOG
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
@@ -450,6 +451,11 @@ async def stream_stats():
     }, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/models")
+async def get_models():
+    return JSONResponse({"models": MODEL_CATALOG}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/state")
 async def get_state():
     return JSONResponse({"state": agent.snapshot(), "logs": agent.logs[-120:]}, headers={"Cache-Control": "no-store"})
@@ -502,7 +508,7 @@ async def post_approval(request: Request):
 async def post_settings(request: Request):
     body = await request.json()
     settings = {}
-    for key in ("approval_enabled", "tts_enabled", "max_steps", "mouse_speed", "overlay_bg", "overlay_fg"):
+    for key in ("approval_enabled", "tts_enabled", "max_steps", "mouse_speed", "overlay_bg", "overlay_fg", "model", "code_model"):
         if key in body:
             settings[key] = body[key]
     snap = agent.set_settings(
@@ -512,6 +518,8 @@ async def post_settings(request: Request):
         mouse_speed=settings.get("mouse_speed"),
         overlay_bg=settings.get("overlay_bg"),
         overlay_fg=settings.get("overlay_fg"),
+        model=settings.get("model"),
+        code_model=settings.get("code_model"),
     )
     return JSONResponse({"ok": True, "state": snap})
 
@@ -624,7 +632,7 @@ async def health():
             "persistent": bool(agent.brain.persistent),
             "direct": bool(agent.brain.direct_enabled and agent.brain.direct.available),
             "direct_model": agent.brain.direct_model,
-            "code_model": getattr(agent.brain, "code_model", ""),
+            "code_model": getattr(agent.brain, "code_model_id", getattr(agent.brain, "code_model", "")),
             "last_transport": agent.brain.last_transport,
             "direct_error": agent.brain.last_direct_error,
         },

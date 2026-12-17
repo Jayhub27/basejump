@@ -71,6 +71,15 @@ What `start.sh` does:
 
 `./stop.sh` stops the server and the dedicated Brave window. On startup the backend resets Basejump Computer to exactly one tab on the Lab home page and attaches the screencast.
 
+### Switching AI models in the app
+
+The console top bar has two live model selectors (OpenCode Go):
+
+- **Brain** — vision planning + browser/native app control (default **GPT-6 Luna**)
+- **Code** — webpage/clone generation + script/program coding tasks (default **DeepSeek V4.1 Flash Fast**)
+
+Switching takes effect immediately on the next model call (no restart or dropped tabs). The catalog is served by `GET /api/models`; `POST /api/settings` accepts `{"model":"opencode-go/grok-4.7"}` or `{"code_model":"opencode-go/deepseek-v4-pro"}`; `/api/health` reports the active `model`, `direct_model` and `code_model`. Available entries include GPT-6 Luna, GPT-5.6 Luna, Grok 4.7, Claude Haiku 5.5, Gemini 4 Argon, Qwen 3.8 Max, Kimi K3.1 Pro, MiniMax M4, DeepSeek V4 Pro, DeepSeek V4.1 Flash and DeepSeek V4.1 Flash Fast. You can also say/type `use grok`, `switch model to claude`, `use deepseek for coding`, or `set code model to deepseek pro`. Defaults can be set with `SKYDIVE_MODEL` and `SKYDIVE_CODE_MODEL` in `.env`.
+
 ### Local app integration: TOS Analyzer
 
 Basejump also knows the local **TOS Analyzer** project (`~/Documents/tos-analyzer`, overridable with `TOS_ANALYZER_DIR`). Saying `open TOS Analyzer` (or `open toss analyzer`) starts its local FastAPI server if needed (`python3 desktop-app/main.py --no-gui`, default port 8000) and opens the dashboard **inside the Basejump Computer Brave window** — never the user's normal browser. Follow-up goals such as `In TOS Analyzer, open the Models browser and tell me which models are available` use the same browser planner/DOM map. Dashboard navigation and Models/History panels were verified; heavy local-LLM clause analysis depends on TOS Analyzer's own llama-cpp/Ollama model and CPU speed. Local `.desktop` apps under `~/.local/share/applications`, `/usr/local/share/applications` and Flatpak export dirs are discovered too.

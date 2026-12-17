@@ -21,6 +21,46 @@ from pathlib import Path
 import httpx
 
 DEFAULT_MODEL = "opencode-go/gpt-6-luna"
+DEFAULT_CODE_MODEL = "opencode-go/deepseek-v4.1-flash-fast"
+MODEL_CATALOG = [
+    {"id": "opencode-go/gpt-6-luna", "label": "GPT-6 Luna", "note": "Default · fast vision + computer use", "vision": True, "aliases": ["gpt6", "gpt-6", "luna"]},
+    {"id": "opencode-go/gpt-5.6-luna", "label": "GPT-5.6 Luna", "note": "Previous Luna model", "vision": True, "aliases": ["gpt5.6", "gpt-5.6"]},
+    {"id": "opencode-go/grok-4.7", "label": "Grok 4.7", "note": "Very fast multimodal", "vision": True, "aliases": ["grok"]},
+    {"id": "opencode-go/claude-haiku-5-5", "label": "Claude Haiku 5.5", "note": "Fast multimodal", "vision": True, "aliases": ["claude", "haiku"]},
+    {"id": "opencode-go/gemini-4-argon", "label": "Gemini 4 Argon", "note": "Multimodal (slower)", "vision": True, "aliases": ["gemini"]},
+    {"id": "opencode-go/qwen3.8-max", "label": "Qwen 3.8 Max", "note": "Strong reasoning + vision", "vision": True, "aliases": ["qwen"]},
+    {"id": "opencode-go/kimi-k3.1-pro", "label": "Kimi K3.1 Pro", "note": "Multimodal", "vision": True, "aliases": ["kimi"]},
+    {"id": "opencode-go/minimax-m4", "label": "MiniMax M4", "note": "Multimodal", "vision": True, "aliases": ["minimax"]},
+    {"id": "opencode-go/deepseek-v4-pro", "label": "DeepSeek V4 Pro", "note": "DeepSeek reasoning / coding", "vision": True, "aliases": ["deepseek pro", "deepseek-pro"]},
+    {"id": "opencode-go/deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash", "note": "Low-retention DeepSeek", "vision": True, "aliases": ["deepseek flash", "deepseek-flash"]},
+    {"id": "opencode-go/deepseek-v4.1-flash-fast", "label": "DeepSeek V4.1 Flash Fast", "note": "Fast DeepSeek · default for code", "vision": True, "aliases": ["deepseek", "deepseek fast", "deepseek-fast", "deepseek flash fast"]},
+]
+
+
+def find_model_choice(query: str) -> str | None:
+    """Resolve a human-friendly model query to a catalog id (or passthrough provider/model)."""
+    q = re.sub(r"\s+", " ", str(query or "").strip().strip("'\"")).lower()
+    if not q:
+        return None
+    q_clean = q.replace("opencode-go/", "").replace("_", "-")
+    for item in MODEL_CATALOG:
+        ident = item["id"].lower()
+        suffix = ident[len("opencode-go/"):]
+        label = item["label"].lower()
+        if q == ident or q_clean == suffix or q == label or q_clean == label.replace(" ", "-"):
+            return item["id"]
+        if q_clean in {a.lower() for a in item.get("aliases", [])}:
+            return item["id"]
+    for item in MODEL_CATALOG:
+        label = item["label"].lower()
+        suffix = item["id"][len("opencode-go/"):].lower()
+        if q_clean and (q_clean == suffix.replace(" ", "-") or q_clean in suffix or q_clean == label):
+            return item["id"]
+    if "/" in q and not q.startswith("opencode-go/"):
+        return None
+    if q.startswith("opencode-go/"):
+        return q
+    return None
 GO_CHAT_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
 AUTH_FILE = Path(os.environ.get("OPENCODE_AUTH_FILE") or (Path.home() / ".local/share/opencode/auth.json"))
 ALLOWED_ACTIONS = {
@@ -644,8 +684,11 @@ class Brain:
         self.direct_model = direct_model
         self.direct = DirectGoClient(direct_model)
         self.direct_enabled = (os.environ.get("SKYDIVE_DIRECT_PLANNER", "1") not in ("0", "false", "no")) and self.direct.available
-        code_raw = (os.environ.get("SKYDIVE_CODE_MODEL") or "opencode-go/deepseek-v4.1-flash-fast").strip()
+        code_raw = (os.environ.get("SKYDIVE_CODE_MODEL") or DEFAULT_CODE_MODEL).strip()
+        if "/" not in code_raw:
+            code_raw = "opencode-go/" + code_raw
         code_model = code_raw[len("opencode-go/"):] if code_raw.startswith("opencode-go/") else code_raw
+        self.code_model_id = code_raw
         self.code_model = code_model
         self.code_direct = DirectGoClient(code_model)
         self.code_enabled = self.code_direct.available
@@ -663,6 +706,46 @@ class Brain:
             self.direct.new_session()
         except Exception:
             pass
+
+    def set_model(self, model: str) -> str:
+        """Switch the vision/app-control model at runtime; returns the normalized provider/model id."""
+        raw = re.sub(r"\s+", "", str(model or "").strip())
+        if not raw:
+            raise ValueError("Model id is empty.")
+        if "/" not in raw:
+            raw = "opencode-go/" + raw
+        self.model = raw
+        direct_model = raw[len("opencode-go/"):] if raw.startswith("opencode-go/") else raw
+        self.direct_model = direct_model
+        self.direct.model = direct_model
+        self.direct.unavailable_until = 0.0
+        self.direct.last_error = ""
+        self.last_direct_error = ""
+        try:
+            self.direct.new_session()
+        except Exception:
+            pass
+        return raw
+
+    def set_code_model(self, model: str) -> str:
+        """Switch the coding/web-builder model at runtime; returns the normalized provider/model id."""
+        raw = re.sub(r"\s+", "", str(model or "").strip())
+        if not raw:
+            raise ValueError("Code model id is empty.")
+        if "/" not in raw:
+            raw = "opencode-go/" + raw
+        code_model = raw[len("opencode-go/"):] if raw.startswith("opencode-go/") else raw
+        self.code_model_id = raw
+        self.code_model = code_model
+        self.code_direct.model = code_model
+        self.code_direct.unavailable_until = 0.0
+        self.code_direct.last_error = ""
+        self.last_code_error = ""
+        try:
+            self.code_direct.new_session()
+        except Exception:
+            pass
+        return raw
 
     async def aclose(self):
         await self.direct.aclose()

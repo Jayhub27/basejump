@@ -4,11 +4,53 @@
   const ICONS = { user: 'You', thought: '✦', action: '➤', result: '✓', done: '★', error: '!', warn: '!', approval: '◈', system: '●' };
   let appState = {
     status: 'idle', goal: '', task_id: 0, step: 0, thought: '', action: '',
-    approval_enabled: true, tts_enabled: true, pending: null, page: { url: '', title: '' }, tabs: [], mode: 'browser', latency_ms: 0, model: '', mouse_speed: 'normal', overlay: null, overlay_bg: '#0b1020', overlay_fg: '#eaf3ff',
+    approval_enabled: true, tts_enabled: true, pending: null, page: { url: '', title: '' }, tabs: [], mode: 'browser', latency_ms: 0, model: '', code_model: '', mouse_speed: 'normal', overlay: null, overlay_bg: '#0b1020', overlay_fg: '#eaf3ff',
   };
   let logs = [];
   let prevPendingKey = '';
   let frameTs = 0;
+  let modelCatalog = [];
+
+  function setModelSelect(select, items, current) {
+    if (!select) return;
+    const list = Array.isArray(items) ? items : [];
+    const sig = list.map(m => m.id).join('|');
+    if (select.dataset.sig !== sig) {
+      select.innerHTML = '';
+      list.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = m.label || m.id;
+        opt.title = m.note || m.id;
+        select.appendChild(opt);
+      });
+      select.dataset.sig = sig;
+    }
+    if (current && !Array.from(select.options).some(o => o.value === current)) {
+      const opt = document.createElement('option');
+      opt.value = current;
+      opt.textContent = String(current).replace(/^opencode-go\//, '');
+      select.appendChild(opt);
+    }
+    if (current && select.value !== current) select.value = current;
+  }
+
+  function syncModelSelects() {
+    if (!modelCatalog.length) return;
+    setModelSelect($('model-select'), modelCatalog.filter(m => m.vision !== false), appState.model);
+    setModelSelect($('code-model-select'), modelCatalog, appState.code_model);
+  }
+
+  async function loadModels() {
+    try {
+      const r = await fetch('/api/models');
+      const data = await r.json().catch(() => ({}));
+      if (Array.isArray(data.models) && data.models.length) {
+        modelCatalog = data.models;
+        syncModelSelects();
+      }
+    } catch {}
+  }
 
   // ---------- small helpers ----------
   function toast(text, kind = 'info', ms = 3800) {
@@ -230,12 +272,7 @@
         step.classList.remove('hidden');
       } else step.classList.add('hidden');
     }
-    const modelName = $('model-name');
-    if (modelName && appState.model) {
-      const raw = String(appState.model).replace(/^opencode-go\//, '');
-      const pretty = ({ 'gpt-6-luna': 'GPT-6 Luna', 'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash' })[raw] || raw;
-      modelName.textContent = pretty;
-    }
+    syncModelSelects();
     const page = appState.page || {};
     const targetChip = $('target-chip');
     if (targetChip) targetChip.textContent = appState.mode === 'desktop' ? 'Native app · X11 desktop window' : 'Basejump Computer · real Brave window';
@@ -538,6 +575,24 @@
         if (!r.ok) throw new Error('failed');
         toast(`Mouse speed: ${val}.`, 'info', 1800);
       } catch { e.target.value = appState.mouse_speed || 'normal'; toast('Could not save that setting.', 'error'); }
+    });
+    $('model-select')?.addEventListener('change', async (e) => {
+      const val = e.target.value;
+      const label = (modelCatalog.find(m => m.id === val) || {}).label || val.replace(/^opencode-go\//, '');
+      try {
+        const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: val }) });
+        if (!r.ok) throw new Error('failed');
+        toast(`Brain model: ${label}`, 'info', 2200);
+      } catch { e.target.value = appState.model || ''; toast('Could not switch the brain model.', 'error'); }
+    });
+    $('code-model-select')?.addEventListener('change', async (e) => {
+      const val = e.target.value;
+      const label = (modelCatalog.find(m => m.id === val) || {}).label || val.replace(/^opencode-go\//, '');
+      try {
+        const r = await fetch('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code_model: val }) });
+        if (!r.ok) throw new Error('failed');
+        toast(`Code model: ${label}`, 'info', 2200);
+      } catch { e.target.value = appState.code_model || ''; toast('Could not switch the code model.', 'error'); }
     });
 
     $('stop-btn').addEventListener('click', async () => {
@@ -842,6 +897,7 @@
   function init() {
     bindControls();
     updateOrb();
+    loadModels();
     connectEvents();
     // Recover gracefully if the tab was backgrounded and SSE reconnects.
     window.addEventListener('online', () => { if (es && es.readyState === 2) connectEvents(); });

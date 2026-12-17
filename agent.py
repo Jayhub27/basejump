@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 import uuid
 from pathlib import Path
 
-from brain import Brain, BrainCancelled, BrainError
+from brain import Brain, BrainCancelled, BrainError, find_model_choice
 from computer import Computer, LAB_BASE, format_dom_map, format_tabs, normalize_url
 from desktop import Desktop, find_app_spec, find_desktop_app, find_mentioned_apps, infer_app_goal, match_app_goal, match_close_app_goal
 from fastpath import plan_fast_task
@@ -120,6 +120,7 @@ class Agent:
             "tabs": [],
             "mode": "browser",
             "model": self.brain.model,
+            "code_model": self.brain.code_model_id,
             "latency_ms": 0,
             "mouse_speed": "normal",
             "overlay_bg": "#0b1020",
@@ -1225,6 +1226,28 @@ class Agent:
         g = re.sub(r"\s+", " ", str(goal or "").strip())
         if not g:
             return False
+        model_patterns = [
+            (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:switch|change|set)\s+(?:the\s+)?(?:code|coding)\s+model(?:\s+(?:to|as))?\s+(?P<m>.+?)[.!?]*$", "code"),
+            (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:use|set|switch|change)\s+(?:the\s+)?(?P<m>.+?)\s+(?:for|as)\s+(?:coding|code)(?:\s+(?:model|tasks?))?[.!?]*$", "code"),
+            (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:switch|change|set)\s+(?:the\s+)?(?:vision\s+|planner\s+|agent\s+|ai\s+|main\s+)?model(?:\s+(?:to|as))?\s+(?P<m>.+?)[.!?]*$", "planner"),
+            (r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:use|switch\s+to|switch\s+model\s+to|change\s+model\s+to)\s+(?P<m>gpt[-\w.]*|luna|grok[-\w.]*|claude[-\w.]*|gemini[-\w.]*|qwen[-\w.]*|kimi[-\w.]*|minimax[-\w.]*|deepseek(?:[-\w.]*)?|opencode-go/\S+)(?:\s+(?:as|for)\s+(?:the\s+)?(?:planner|vision|agent|main)\s+model)?[.!?]*$", "planner"),
+        ]
+        for pat, kind in model_patterns:
+            mm = re.match(pat, g, re.I)
+            if not mm:
+                continue
+            choice = find_model_choice(mm.group("m"))
+            if not choice:
+                continue
+            self.log("thought", f"Fast local path: switch {'code' if kind == 'code' else 'planner'} model to {choice} (no model call).", detail="fast path")
+            self.log("action", f"set {'code' if kind == 'code' else 'planner'} model {choice}")
+            if kind == "code":
+                self.set_settings(code_model=choice)
+            else:
+                self.set_settings(model=choice)
+            self.log("result", f"{'Code' if kind == 'code' else 'Planner'} model is now {choice}.")
+            self._finish_task(f"{'Code' if kind == 'code' else 'Planner'} model set to {choice.split('/')[-1]}.", success=True, kind="done")
+            return True
         m = re.match(
             r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:set|change|make)\s+(?:the\s+)?mouse\s+"
             r"(?:speed|movement)(?:\s+(?:to|as))?\s+(?P<v>slow|slower|normal|medium|fast|faster)[.!?]*$",
@@ -1907,7 +1930,8 @@ class Agent:
 
     # ---------- settings / reset ----------
     def set_settings(self, approval_enabled=None, tts_enabled=None, max_steps=None,
-                     mouse_speed=None, overlay_bg=None, overlay_fg=None):
+                     mouse_speed=None, overlay_bg=None, overlay_fg=None,
+                     model=None, code_model=None):
         changes = {}
         if approval_enabled is not None:
             changes["approval_enabled"] = bool(approval_enabled)
@@ -1934,6 +1958,24 @@ class Agent:
             c = self._parse_ui_color(str(overlay_fg))
             if c:
                 changes["overlay_fg"] = c
+        if model is not None:
+            try:
+                chosen = find_model_choice(str(model)) or (str(model).strip() if "/" in str(model) else None)
+                if chosen:
+                    raw = self.brain.set_model(chosen)
+                    changes["model"] = raw
+                    self.log("system", f"Vision planner model switched to {raw}.")
+            except Exception as exc:
+                self.log("warn", f"Could not switch planner model: {str(exc)[:120]}")
+        if code_model is not None:
+            try:
+                chosen = find_model_choice(str(code_model)) or (str(code_model).strip() if "/" in str(code_model) else None)
+                if chosen:
+                    raw = self.brain.set_code_model(chosen)
+                    changes["code_model"] = raw
+                    self.log("system", f"Code model switched to {raw}.")
+            except Exception as exc:
+                self.log("warn", f"Could not switch code model: {str(exc)[:120]}")
         if changes:
             self.set_state(**changes)
         return self.snapshot()

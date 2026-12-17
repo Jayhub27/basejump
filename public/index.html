@@ -18,7 +18,14 @@
       </div>
     </div>
     <div class="top-right">
-      <span class="model-chip" title="Vision + reasoning via OpenCode Go"><span class="dot"></span><span id="model-name">GPT-6 Luna</span> <small id="model-vendor">OpenCode Go</small></span>
+      <label class="model-picker" title="Model for vision planning and browser/native app control (OpenCode Go)">
+        <span class="dot"></span><span class="picker-label">Brain</span>
+        <select id="model-select" aria-label="Planner model"></select>
+      </label>
+      <label class="model-picker code-picker" title="Model for coding and webpage generation (OpenCode Go)">
+        <span class="dot"></span><span class="picker-label">Code</span>
+        <select id="code-model-select" aria-label="Coding model"></select>
+      </label>
       <label class="toggle" title="Pause before clicks that look like Send / Pay / Delete / Submit">
         <input type="checkbox" id="approval-toggle" checked />
         <span>Ask before risky actions</span>
