@@ -1305,6 +1305,133 @@ class Agent:
                 return True
         return False
 
+    # ---------- DeepSeek coding tasks ----------
+    def _detect_code_language(self, goal: str) -> str:
+        low = str(goal or "").lower()
+        checks = [
+            ("python", r"\bpython(?:3)?\b|\.py\b"),
+            ("javascript", r"\bjavascript\b|\bnode(?:\.js)?\b|\.js\b"),
+            ("typescript", r"\btypescript\b|\.ts\b"),
+            ("bash", r"\bbash\b|\bshell script\b|\.sh\b"),
+            ("go", r"\bgolang\b|\bgo\b|\.go\b"),
+            ("rust", r"\brust\b|\.rs\b"),
+            ("java", r"\bjava\b|\.java\b"),
+            ("cpp", r"\bc\+\+\b|\.cpp\b"),
+            ("ruby", r"\bruby\b|\.rb\b"),
+            ("php", r"\bphp\b|\.php\b"),
+        ]
+        for lang, pat in checks:
+            if re.search(pat, low):
+                return lang
+        return "python"
+
+    def _is_code_task_goal(self, goal: str) -> bool:
+        g = re.sub(r"\s+", " ", str(goal or "").strip())
+        low = g.lower()
+        if not low:
+            return False
+        if re.search(r"\b(write|create|make|build|generate|implement|code|develop)\b.*\b(script|program|function|class|cli|tool|snippet|utility|module)\b", low):
+            return True
+        if re.search(r"\b(write|create|generate|implement|code)\b.*\b(python|javascript|typescript|bash|shell|golang|rust|java|c\+\+|ruby|php)\b", low):
+            return True
+        return False
+
+    def _code_file_path(self, goal: str, language: str) -> Path:
+        ext = {"python": ".py", "javascript": ".js", "typescript": ".ts", "bash": ".sh", "shell": ".sh",
+               "go": ".go", "rust": ".rs", "java": ".java", "c": ".c", "cpp": ".cpp", "ruby": ".rb", "php": ".php"}.get(language, ".py")
+        allowed_ext = r"(?:py|js|mjs|ts|sh|go|rs|java|c|cpp|rb|php)"
+        m = re.search(r"(?:file(?:name)?|as|named|called|save(?:\s+it)?\s+(?:as|to))\s+[\"'“”]?([~\w./-]+\." + allowed_ext + r")[\"'“”]?", goal, re.I)
+        if not m:
+            m = re.search(r"([~\w./-]+\." + allowed_ext + r")\b", goal, re.I)
+        if m:
+            raw = os.path.expanduser(m.group(1).strip("\"'“”"))
+            p = Path(raw)
+            if not p.is_absolute():
+                p = Path.home() / "Documents" / "basejump-projects" / "scripts" / p
+            try:
+                resolved = str(p.resolve())
+            except Exception:
+                resolved = str(p)
+            home_s = str(Path.home())
+            if resolved.startswith(home_s) or resolved.startswith("/tmp/"):
+                return p
+        slug = re.sub(r"[^a-z0-9]+", "-", str(goal or "script").lower()).strip("-")[:42] or "script"
+        return Path.home() / "Documents" / "basejump-projects" / "scripts" / f"{slug}-{time.strftime('%Y%m%d-%H%M%S')}{ext}"
+
+    async def _run_code_task(self, goal: str):
+        """Generate a source file with the DeepSeek code model, save it, and optionally run it."""
+        language = self._detect_code_language(goal)
+        path = self._code_file_path(goal, language)
+        self.set_state(status="thinking", action=f"writing {language} code", thought="Using the DeepSeek code model…")
+        self.log("thought", f"Using the DeepSeek code model ({self.brain.code_model}) to write {language} code.",
+                 detail=f"code · {self.brain.code_model}")
+        self.log("action", f"generate {language} code -> {path.name}")
+        t0 = time.perf_counter()
+        try:
+            code = await self.brain.generate_code(goal, language)
+        except Exception as exc:
+            msg = str(exc).splitlines()[0][:220] if str(exc) else exc.__class__.__name__
+            self.log("error", f"DeepSeek code generation failed: {msg}")
+            self._finish_task(f"Could not generate the code: {msg}", success=False, kind="error")
+            return
+        ms = int((time.perf_counter() - t0) * 1000)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(code, encoding="utf-8")
+            if language in ("bash", "shell", "python"):
+                try:
+                    path.chmod(0o755)
+                except Exception:
+                    pass
+        except Exception as exc:
+            self.log("error", f"Could not save code file: {str(exc)[:180]}")
+            self._finish_task(f"Could not save the generated code: {str(exc)[:160]}", success=False, kind="error")
+            return
+        self.log("result", f"Generated {len(code):,} chars of {language} code in {ms} ms -> {path}",
+                 detail=f"{ms} ms · {self.brain.code_model}")
+        run = bool(re.search(r"\b(run|execute|exec|test|compile|launch)\b", goal, re.I))
+        if not run:
+            self._finish_task(f"Wrote {language} code to {path} with DeepSeek ({len(code):,} chars).", success=True, kind="done")
+            return
+        interp = {"python": ["python3", str(path)], "javascript": ["node", str(path)],
+                  "typescript": ["node", str(path)], "bash": ["bash", str(path)], "shell": ["bash", str(path)],
+                  "go": ["go", "run", str(path)], "ruby": ["ruby", str(path)], "php": ["php", str(path)]}.get(language)
+        if interp is None:
+            self._finish_task(f"Wrote {language} code to {path} with DeepSeek (no auto-runner configured for this language).", success=True, kind="done")
+            return
+        cmd_display = " ".join(interp)
+        self.log("action", f"run {cmd_display}")
+        t1 = time.perf_counter()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *interp, cwd=str(path.parent), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            try:
+                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                self.log("error", f"{cmd_display} timed out after 30s")
+                self._finish_task(f"Wrote {path} with DeepSeek, but running it timed out after 30s.", success=False, kind="error")
+                return
+            out = out_b.decode("utf-8", "replace").strip()
+            err = err_b.decode("utf-8", "replace").strip()
+            combined = (out + ("\n" + err if err else "")).strip()
+            runtime_ms = int((time.perf_counter() - t1) * 1000)
+            self.log("result", f"exit {proc.returncode}: {combined[:320] or '(no output)'}", detail=f"{runtime_ms} ms")
+            if proc.returncode == 0:
+                summary_out = combined[:240] if combined else "completed successfully (no output)"
+                self._finish_task(f"Wrote and ran {path} with DeepSeek: {summary_out}", success=True, kind="done")
+            else:
+                self.log("error", f"Run failed with exit code {proc.returncode}: {combined[:220]}")
+                self._finish_task(f"Wrote {path} with DeepSeek, but running it failed (exit {proc.returncode}): {combined[:200]}",
+                                  success=False, kind="error")
+        except Exception as exc:
+            self.log("error", f"Could not run {path}: {str(exc)[:180]}")
+            self._finish_task(f"Wrote {path} with DeepSeek, but could not run it: {str(exc)[:160]}", success=False, kind="error")
+
     # ---------- webpage / web app builder ----------
     def _is_web_build_goal(self, goal: str) -> bool:
         g = re.sub(r"\s+", " ", str(goal or "").strip())
@@ -1362,7 +1489,8 @@ class Agent:
             screenshot = None
         label = f'clone of "{page_title or page_url}"' if (use_ref and (page_title or page_url)) else "new webpage"
         self.set_state(status="thinking", action=f"building {label}", thought="Writing a standalone HTML/CSS/JS page with the planner…")
-        self.log("thought", f"Building a standalone {label} from scratch with the code planner.", detail="web builder")
+        self.log("thought", f"Building a standalone {label} from scratch with DeepSeek ({self.brain.code_model}).",
+                 detail=f"web builder · {self.brain.code_model}")
         self.log("action", f"generate HTML ({label})")
         t0 = time.perf_counter()
         try:
@@ -1387,7 +1515,8 @@ class Agent:
             self.log("error", f"Could not save generated page: {str(exc)[:180]}")
             self._finish_task(f"Could not save the generated page: {str(exc)[:160]}", success=False, kind="error")
             return
-        self.log("result", f"Generated {len(html):,} chars of standalone HTML in {gen_ms} ms -> {index}")
+        self.log("result", f"Generated {len(html):,} chars of standalone HTML in {gen_ms} ms -> {index}",
+                 detail=f"{gen_ms} ms · {self.brain.code_model}")
         # serve the folder locally on a free loopback port
         port = 0
         try:
@@ -1589,6 +1718,9 @@ class Agent:
                     if alive is not None:
                         app_intent = {"app": self.desktop_app, "pure_open": False, "phrase": "",
                                       "keep_current": True}
+                if app_intent is None and self._is_code_task_goal(goal):
+                    await self._run_code_task(goal)
+                    return
                 if app_intent is None:
                     inferred = infer_app_goal(goal)
                     if inferred is not None:

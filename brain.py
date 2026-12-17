@@ -644,6 +644,12 @@ class Brain:
         self.direct_model = direct_model
         self.direct = DirectGoClient(direct_model)
         self.direct_enabled = (os.environ.get("SKYDIVE_DIRECT_PLANNER", "1") not in ("0", "false", "no")) and self.direct.available
+        code_raw = (os.environ.get("SKYDIVE_CODE_MODEL") or "opencode-go/deepseek-v4.1-flash-fast").strip()
+        code_model = code_raw[len("opencode-go/"):] if code_raw.startswith("opencode-go/") else code_raw
+        self.code_model = code_model
+        self.code_direct = DirectGoClient(code_model)
+        self.code_enabled = self.code_direct.available
+        self.last_code_error = ""
 
     def begin_task(self, goal: str):
         """Start a fresh task identity (direct session affinity + CLI session reset)."""
@@ -660,6 +666,10 @@ class Brain:
 
     async def aclose(self):
         await self.direct.aclose()
+        try:
+            await self.code_direct.aclose()
+        except Exception:
+            pass
 
     async def cancel(self):
         # Direct HTTP streams are cancelled by the caller's task cancellation; CLI child is killed now.
@@ -841,18 +851,72 @@ VISIBLE INTERACTIVE ELEMENTS:
 - Make it responsive and visually polished; implement simple working interactions for visible controls/forms/tabs.
 - For clones, match the reference's structure, colors, typography, spacing, labels and content closely, and make obvious buttons/forms interactive.
 """
-        if self.direct_enabled and self.direct.available:
+        max_tokens = int(os.environ.get("SKYDIVE_CODE_MAX_TOKENS", "5000"))
+        if self.code_enabled and self.code_direct.available:
             try:
-                text = await self.direct.complete(
-                    prompt, jpeg=screenshot,
-                    max_tokens=int(os.environ.get("SKYDIVE_CODE_MAX_TOKENS", "5000")),
-                    timeout=120.0,
-                )
+                text = await self.code_direct.complete(prompt, jpeg=screenshot, max_tokens=max_tokens, timeout=120.0)
                 return self._clean_html(text)
             except Exception as exc:
-                # fall through to a second attempt or CLI below
+                self.last_code_error = str(exc)[:220]
+        if self.direct_enabled and self.direct.available:
+            try:
+                text = await self.direct.complete(prompt, jpeg=screenshot, max_tokens=max_tokens, timeout=120.0)
+                return self._clean_html(text)
+            except Exception as exc:
                 self.last_direct_error = str(exc)[:200]
-        raise BrainError(self.last_direct_error or "Direct streaming planner is unavailable for code generation.")
+        raise BrainError(self.last_code_error or self.last_direct_error or "Code model is unavailable for HTML generation.")
+
+    async def generate_code(self, goal: str, language: str = "python") -> str:
+        """Generate source code for a coding task using the DeepSeek code model (env SKYDIVE_CODE_MODEL)."""
+        lang_labels = {"python": "Python 3", "javascript": "JavaScript (Node.js)", "typescript": "TypeScript",
+                       "bash": "Bash", "shell": "Bash", "go": "Go", "rust": "Rust", "java": "Java",
+                       "c": "C", "cpp": "C++", "ruby": "Ruby", "php": "PHP"}
+        label = lang_labels.get(language, language)
+        prompt = f"""You are an expert software engineer. Write clean, working {label} code for the user's request.
+
+USER REQUEST:
+{goal}
+
+Requirements:
+- Return ONLY the complete source code for a single runnable file. No markdown fences, no explanation, no surrounding prose.
+- Include the necessary imports, main entry point and a small demonstration/output when the request asks for a script or program.
+- Use standard library only unless the user explicitly requires something else.
+"""
+        max_tokens = int(os.environ.get("SKYDIVE_CODE_MAX_TOKENS", "3000"))
+        err = ""
+        if self.code_enabled and self.code_direct.available:
+            try:
+                raw = await self.code_direct.complete(prompt, max_tokens=max_tokens, temperature=0.15, timeout=90.0)
+                return self._clean_code(raw, language)
+            except Exception as exc:
+                err = str(exc)[:220]
+                self.last_code_error = err
+        if self.direct_enabled and self.direct.available:
+            try:
+                raw = await self.direct.complete(prompt, max_tokens=max_tokens, temperature=0.15, timeout=90.0)
+                return self._clean_code(raw, language)
+            except Exception as exc:
+                err = str(exc)[:220]
+        raise BrainError(err or "Code model is unavailable.")
+
+    @staticmethod
+    def _clean_code(raw: str, language: str = "") -> str:
+        text = str(raw or "").strip()
+        fence = {"python": "python|py", "javascript": "javascript|js", "typescript": "typescript|ts",
+                 "bash": "bash|sh|shell", "shell": "bash|sh|shell", "go": "go", "rust": "rust|rs",
+                 "java": "java", "c": "c", "cpp": "cpp|c\\+\\+", "ruby": "ruby|rb", "php": "php"}.get(language, "")
+        m = re.search(r"```(?:" + (fence or r"[\w+-]*") + r")?[ \t]*\n(.*?)```", text, flags=re.S | re.I)
+        if m:
+            text = m.group(1).strip()
+        else:
+            lines = text.splitlines()
+            for i, ln in enumerate(lines):
+                if ln.startswith("#!") or ln.startswith(("import ", "from ", "def ", "class ", "function ", "const ", "let ", "package ", "public ", "#include", "use ")):
+                    text = "\n".join(lines[i:]).strip()
+                    break
+        if not text.strip():
+            raise BrainError("Code model returned empty output.")
+        return text + "\n"
 
     @staticmethod
     def _clean_html(raw: str) -> str:

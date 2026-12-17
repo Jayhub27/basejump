@@ -624,6 +624,7 @@ async def health():
             "persistent": bool(agent.brain.persistent),
             "direct": bool(agent.brain.direct_enabled and agent.brain.direct.available),
             "direct_model": agent.brain.direct_model,
+            "code_model": getattr(agent.brain, "code_model", ""),
             "last_transport": agent.brain.last_transport,
             "direct_error": agent.brain.last_direct_error,
         },
